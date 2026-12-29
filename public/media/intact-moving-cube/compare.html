@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>INTACT · One scene, three switches</title>
+<style>
+:root { color-scheme:dark; font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; background:#0d1c29; color:#f5fafc; }
+*{box-sizing:border-box}body{margin:0}main{padding:14px 16px;max-width:750px;margin:auto}
+header,.views,.action,footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{color:#afc6d6;font-size:12px;letter-spacing:.06em}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;margin-top:10px}
+figure{margin:0;text-align:center;min-width:0}
+img{width:100%;max-width:214px;display:block;margin:0 auto 8px;border-radius:6px;background:#1c2636;outline:1px solid #304756;aspect-ratio:1}
+figcaption{font-size:15px;font-weight:600;margin:0 0 9px}
+fieldset{margin:0;padding:0;border:none;display:flex;justify-content:center;gap:5px;align-items:center;min-width:0}
+fieldset+fieldset{margin-top:7px}
+button{color:#d7e6ef;border:1px solid #496475;border-radius:5px;background:#162938;font:inherit;font-weight:550;font-size:13px;padding:6px 10px;line-height:1.25;cursor:pointer}
+button:hover{border-color:#9fdad5}button:focus-visible{outline:3px solid #ffd680;outline-offset:2px}
+button[aria-pressed=true]{color:#0a2b2d;background:#8ce1d3;border-color:#8ce1d3}
+span.label{font-size:13px;min-width:46px;text-align:left;color:#d2e0e9}
+#past{font-size:12px;color:#a3baca;margin:14px 0 0}
+#reset{font-size:12px;background:none;border-color:#395365;padding:5px 9px}
+.action{margin-top:15px;border-top:1px solid #365363;padding:14px 0 2px;align-items:center;gap:6px}
+#direction{color:#ffca7c;font-size:21px;font-weight:650;text-align:right;white-space:nowrap}#action-label{font-size:14px}
+footer{color:#aac1d2;font-size:12px;gap:6px}#value{font-variant-numeric:tabular-nums;color:#eee8d4}
+@media(max-width:440px){main{padding:12px 9px}section{gap:8px;margin-top:14px}header{font-size:10px;letter-spacing:0}
+fieldset{gap:3px}button{font-size:12px;padding:7px 6px}span.label{font-size:12px;min-width:36px}
+figcaption{font-size:13px}#past{margin-top:12px;font-size:11px}#direction{font-size:17px}#action-label{font-size:13px}footer{font-size:11px}}
+@media(max-width:295px){button{padding:6px 4px}span.label{min-width:30px;font-size:11px}main{padding:10px 6px}figcaption{font-size:12px}#value{white-space:nowrap}}
+</style>
+</head>
+<body><main>
+<header><span id="episode"></span><button id="reset"></button></header>
+<section>
+<figure><figcaption id="now-title"></figcaption><img id="now" src="now-l.png" width="224" height="224" style="height:auto" alt="Current image">
+<fieldset id="c"></fieldset><p id="past"></p></figure>
+<figure><figcaption id="goal-title"></figcaption><img id="goal" src="goal-ll.png" width="224" height="224" style="height:auto" alt="Intermediate goal">
+<fieldset id="o"></fieldset><fieldset id="h"></fieldset></figure>
+</section>
+<div aria-live="polite" aria-atomic="true"><div class="action"><span id="action-label"></span><b id="direction"></b></div>
+<footer><span id="units"></span><span id="value"></span></footer></div>
+</main>
+<script>
+const zh = new URLSearchParams(location.search).get('lang')==='zh';
+const t = (c,e) => zh?c:e, el = id=>document.getElementById(id);
+const strings={episode:t('仿真回合 7648　·　8 组实测','EPISODE 7648   ·   8 MEASUREMENTS'),reset:t('复位','Reset'),
+  'now-title':t('现在的画面','Current view'),'goal-title':t('给它的中间目标图','Intermediate goal'),
+  past:t('当前夹爪保持不动','Current hand stays fixed'),
+  'action-label':t('模型打算往哪边走？','Predicted direction'),
+  units:t('前 5 条横向指令之和，无单位','Sum of 5 lateral commands, unitless')};
+document.documentElement.lang=t('zh-CN','en');document.title=t('只改一个位置，手会改向吗？','INTACT · One scene, three switches');
+for(const [id,s] of Object.entries(strings)) el(id).textContent=s;
+const measurements={"lll": -0.5595726, "llr": 1.4059668, "lrl": -0.5190928, "lrr": 1.5018659, "rll": -0.48966998, "rlr": 1.3822963, "rrl": -0.45786324, "rrr": 1.5184026};
+const labels={c:t('方块','Cube'),o:t('方块','Cube'),h:t('夹爪','Hand')};
+const side={l:t('左','Left'),r:t('右','Right')};
+let selection={c:'l',o:'l',h:'l'};
+function update(){
+  const {c,o,h}=selection;
+  el('now').src='now-'+c+'.png';
+  el('now').alt=t('当前方块在'+side[c],'Current cube on the '+side[c].toLowerCase());
+  el('goal').src='goal-'+o+h+'.png';
+  el('goal').alt=t('目标方块在'+side[o]+'，夹爪在'+side[h],'Goal cube '+side[o].toLowerCase()+', hand '+side[h].toLowerCase());
+  for(const [id,v] of Object.entries(selection)){
+    for(const b of el(id).querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.value===v));
+  }
+  const u=measurements[c+o+h];
+  el('direction').textContent=u<0?t('← 向左','← Left'):t('向右 →','Right →');
+  el('value').textContent=(u>0?'+':'−')+Math.abs(u).toFixed(3);
+}
+for(const [id,s] of Object.entries(labels)){
+  const name=(id==='c'?strings['now-title']:strings['goal-title'])+' · '+s;
+  const group=el(id);group.setAttribute('aria-label',name);
+  const text=document.createElement('span');text.className='label';text.textContent=s;group.append(text);
+  for(const [v,value] of Object.entries(side)){
+    const button=document.createElement('button');button.value=v;button.textContent=value;button.onclick=()=>{selection[id]=v;update()};
+    group.append(button);
+  }
+}
+el('reset').onclick=()=>{selection={c:'l',o:'l',h:'l'};update()};update();
+</script>
+</body></html>
