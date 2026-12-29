@@ -1,6 +1,6 @@
 // What the guide "sees": a simulated LiDAR, boxes, joint frames, plans and imagined futures.
 import * as THREE from 'three'
-import { C, clamp, type P2 } from './kit'
+import { clamp, type P2 } from './kit'
 import { heightAt, pathLength, RAMP, STEPS, TERRACE, type Solid } from './nav'
 
 export type Layer = 'lidar' | 'boxes' | 'joints' | 'plan' | 'futures'
@@ -229,4 +229,4 @@ export class Futures {
     })
   }
 }
-export const CLASS_COLORS: Record<string, string> = { robot: '#6fe3d4', cart: '#ffd166', box: '#ff9f6b', block: '#c3a6ff', building: C.steel }
+export const CLASS_COLORS: Record<string, string> = { robot: '#6fe3d4', cart: '#ffd166', box: '#ff9f6b', block: '#c3a6ff' }

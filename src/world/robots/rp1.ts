@@ -1,0 +1,105 @@
+// The guide: RP1 humanoid (RoboParty). Footsteps -> whole-leg IK on the real joints, layered arm
+// motion. The motion is illustrative animation, not controller output.
+import * as THREE from 'three'
+import { angleDiff, clamp, damp, lerp, type P2 } from '../kit'
+import { Gait } from '../gait'
+import { Chain, M, RobotModel, TO_THREE } from './model'
+import { groundM, Walker } from './walker'
+
+const HIP_Y = 0.105, MID = -0.003, SOLE = 0.049, STAND = 0.766, HIP_DROP = 0.052, LEG_MAX = 0.672
+const LEG = ['hip_pitch', 'hip_roll', 'hip_yaw', 'knee', 'ankle_pitch', 'ankle_roll']
+/** Left-arm joint angles; the right arm is their mirror image. */
+interface ArmPose { sp: number; sr: number; sy: number; el: number; wr: number; wp: number }
+const REST: ArmPose = { sp: 0.12, sr: 0.12, sy: 0, el: -1.12, wr: 0, wp: 0 }
+export type Gesture = 'none' | 'wave' | 'present' | 'carry' | 'inspect' | 'calibrate'
+/** Special look target: whoever is watching. */
+export const LOOK_CAMERA = new THREE.Vector3()
+
+export class RP1 extends Walker {
+  gesture: Gesture = 'none'
+  look: THREE.Vector3 | null = null
+  /** 0 standing .. 1 deep crouch. */
+  crouch = 0
+  headTop = new THREE.Vector3()
+  gait = new Gait({ offsets: [{ x: HIP_Y + MID, z: 0 }, { x: -HIP_Y + MID, z: 0 }], phases: [0, 0.5], swing: 0.4, lift: 0.055, tolerance: 0.03, heightAt: groundM })
+  /** Waist yaw relative to the pelvis; RP1 has no neck joint, so this is where it looks. */
+  waist = 0
+  private legs: Chain[]
+  private y = STAND
+  private down = 0
+  private t = 0
+  private arms: ArmPose[] = [{ ...REST }, { ...REST }]
+
+  constructor(readonly model: RobotModel) {
+    super({ accel: 1.8, turn: 1.8, look: 0.55, stop: 0.08 })
+    model.root.scale.setScalar(M)
+    this.legs = ['left', 'right'].map(s => new Chain(model, LEG.map(j => `${s}_${j}_joint`)))
+    // Start bent so the solver never sits on the straight-leg singularity.
+    for (const [s, k] of [['left', 1], ['right', -1]] as const) { model.set(`${s}_hip_pitch_joint`, -0.35 * k); model.set(`${s}_knee_joint`, -0.7 * k); model.set(`${s}_ankle_pitch_joint`, -0.35) }
+  }
+  teleport(p: P2, yaw: number) { this.pos = { ...p }; this.yaw = yaw; const x = p.x / M, z = p.z / M; this.gait.reset({ x, z }, yaw); this.y = groundM(x, z) + STAND }
+  /** Between the hands, where a carried box sits. */
+  carryPoint(out: THREE.Vector3) {
+    const l = this.model.links.get('left_wrist_pitch_link')!, r = this.model.links.get('right_wrist_pitch_link')!
+    out.setFromMatrixPosition(l.matrixWorld).add(new THREE.Vector3().setFromMatrixPosition(r.matrixWorld)).multiplyScalar(0.5)
+    out.x += Math.sin(this.yaw) * 0.16; out.z += Math.cos(this.yaw) * 0.16
+    return out
+  }
+
+  update(dt: number, camera: THREE.Vector3) {
+    this.t += dt
+    this.steer(dt)
+    // Below, everything is in metres.
+    const x = this.pos.x / M, z = this.pos.z / M, vel = { x: this.vel.x / M, z: this.vel.z / M }, v = Math.hypot(vel.x, vel.z), g = this.gait, m = this.model
+    g.update(dt, { x, z }, this.yaw, vel, this.yawRate, 1.05 + v * 0.55)
+    const w = g.weight, ph = g.phase * Math.PI * 2, amp = w * clamp(v / 0.7, 0.3, 1.1)
+    const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw), fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
+
+    // Base: weight over the stance foot, knees bent, never further from a stance foot than the leg reaches.
+    this.down = damp(this.down, this.crouch, 4, dt)
+    const sway = -Math.sin(ph + 0.5) * 0.026 * w, back = this.down * 0.07
+    let y = lerp((g.feet[0].pos.y + g.feet[1].pos.y) / 2, groundM(x, z), 0.4) + STAND - 0.036 * w - this.down * 0.2 - Math.cos(ph * 2 + 0.4) * 0.007 * amp
+    g.feet.forEach((f, i) => {
+      if (f.swinging) return
+      const side = (i ? -HIP_Y : HIP_Y) + sway, dx = x + rx * side - f.pos.x, dz = z + rz * side - f.pos.z
+      y = Math.min(y, f.pos.y + SOLE + HIP_DROP + Math.sqrt(Math.max(0.05, LEG_MAX ** 2 - dx * dx - dz * dz)))
+    })
+    this.y = damp(this.y, y, 14, dt)
+    m.root.position.set((x + rx * sway - fx * back) * M, this.y * M, (z + rz * sway - fz * back) * M)
+    m.root.quaternion.setFromEuler(new THREE.Euler(0.02 + v * 0.05 + this.down * 0.42, this.yaw + Math.sin(ph) * 0.05 * amp, Math.sin(ph + 0.4) * 0.018 * amp, 'YXZ'))
+    m.root.updateMatrixWorld(true)
+
+    g.feet.forEach((f, i) => {
+      const s = f.swinging ? f.s : 0
+      let pitch = f.swinging ? (s < 0.45 ? Math.sin(s / 0.45 * Math.PI) * 0.22 : -Math.sin((s - 0.45) / 0.55 * Math.PI) * 0.12) * Math.min(1, v * 1.6) : 0
+      const lift = Math.abs(pitch) * 0.05, ax = Math.sin(f.yaw) * 0.08, az = Math.cos(f.yaw) * 0.08
+      const slope = groundM(f.pos.x + ax, f.pos.z + az) - groundM(f.pos.x - ax, f.pos.z - az)
+      if (Math.abs(slope) < 0.06) pitch -= Math.atan2(slope, 0.16)
+      const target = m.toBase(new THREE.Vector3(f.pos.x * M, (f.pos.y + SOLE + lift) * M, f.pos.z * M))
+      this.legs[i].solve(target, m.rotToBase(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, f.yaw, 0, 'YXZ')).multiply(TO_THREE)))
+    })
+
+    let turn = -Math.sin(ph) * 0.11 * amp
+    const at = this.look === LOOK_CAMERA ? camera : this.look
+    if (at) turn += clamp(angleDiff(this.yaw, Math.atan2(at.x - this.pos.x, at.z - this.pos.z)), -0.7, 0.7) * (this.cursor ? 0.35 : 1)
+    if (this.gesture === 'inspect') turn += Math.sin(this.t * 0.8) * 0.28
+    this.waist = damp(this.waist, turn, 5, dt)
+    m.set('waist_yaw_joint', -this.waist)
+    m.set('waist_roll_joint', -Math.sin(ph + 0.4) * 0.02 * amp)
+
+    const swing = Math.sin(ph) * 0.34 * amp, t = this.t
+    let l: ArmPose = { ...REST, sp: REST.sp + swing, el: REST.el + 0.3 * w + Math.max(0, -swing) * 0.35 }, r: ArmPose = { ...REST, sp: REST.sp - swing, el: REST.el + 0.3 * w + Math.max(0, swing) * 0.35 }
+    if (this.gesture === 'wave') r = { sp: -0.35, sr: 1.35, sy: -1.45, el: 0.35 + Math.sin(t * 6.5) * 0.32, wr: 0, wp: 0 }
+    if (this.gesture === 'present') r = { sp: -0.75, sr: 0.55, sy: -0.35, el: -0.55 + Math.sin(t * 1.8) * 0.05, wr: 1.2, wp: 0 }
+    if (this.gesture === 'inspect') r = { sp: -0.5, sr: 0.1, sy: 0.25, el: -0.25 + Math.sin(t * 1.3) * 0.18, wr: 0.4, wp: Math.sin(t * 2.1) * 0.2 }
+    if (this.gesture === 'carry') l = r = { sp: 0.3 - this.down * 0.45, sr: 0.02, sy: 0, el: -0.32 + this.down * 0.15, wr: 0, wp: 0 }
+    if (this.gesture === 'calibrate') { const k = (1 - Math.cos(t * 1.1)) / 2; l = r = { sp: -0.2 - k * 0.6, sr: 0.2 + k * 1.1, sy: 0, el: -0.9 + k * 0.7, wr: Math.sin(t * 1.7) * 0.8, wp: 0 } }
+    this.arms.forEach((a, i) => {
+      const k = i ? -1 : 1, side = i ? 'right' : 'left', goal = i ? r : l, rate = this.gesture === 'none' ? 7 : 4.5
+      for (const key of Object.keys(a) as (keyof ArmPose)[]) a[key] = damp(a[key], goal[key], rate, dt)
+      m.set(`${side}_shoulder_pitch_joint`, a.sp * k); m.set(`${side}_shoulder_roll_joint`, a.sr * k); m.set(`${side}_shoulder_yaw_joint`, a.sy * k)
+      m.set(`${side}_elbow_joint`, a.el * k); m.set(`${side}_wrist_roll_joint`, a.wr * k); m.set(`${side}_wrist_pitch_joint`, a.wp * k)
+    })
+    this.headTop.set(m.root.position.x, m.root.position.y + 0.62 * M, m.root.position.z)
+  }
+}

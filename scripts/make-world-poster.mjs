@@ -1,4 +1,5 @@
-// Renders the still image shown before (or instead of) the 3D town. Needs a running dev server.
+// Renders the still image shown before (or instead of) the 3D lab. Point SITE_URL at a production
+// build (vite preview): a dev server also shows drafts.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 
@@ -9,7 +10,7 @@ await Promise.all([['poster', 1440, 900, 1.5], ['poster-mobile', 390, 844, 2]].m
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor })
   await page.goto(`${origin}/?debug3d&tier=2`)
   await page.waitForSelector('.rw-ready')
-  await page.addStyleTag({ content: '.rw > :not(.rw-stage), .rw-stage > :not(.rw-canvas) { display:none !important }' })
+  await page.addStyleTag({ content: '.rw > :not(.rw-stage), .rw-stage > :not(.rw-canvas), .rw::before { display:none !important }' })
   await page.waitForTimeout(2300)
   const png = (await page.locator('.rw-canvas').screenshot()).toString('base64')
   const webp = await page.evaluate(async src => {

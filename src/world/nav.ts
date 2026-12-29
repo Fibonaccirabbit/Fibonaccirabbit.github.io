@@ -5,7 +5,7 @@ export const BOARD = { hx: 13, hz: 9 }
 export const TERRACE = { x0: -12.4, x1: -3.4, z0: -8.4, z1: -3.4, h: 1 }
 export const STEPS = { x0: -7.7, x1: -5.5, z0: -3.4, tread: 0.42, rise: 0.2, count: 4 }
 export const RAMP = { x0: -3.4, x1: 0.2, z0: -7.3, z1: -5.3 }
-/** Centre line of the ring road (rounded rectangle). */
+/** Centre line of the marked delivery lane (rounded rectangle). */
 export const ROAD = { cx: 1.8, cz: 0.9, hx: 5.6, hz: 3.1, r: 1.5, w: 1.35 }
 
 export function heightAt(x: number, z: number) {

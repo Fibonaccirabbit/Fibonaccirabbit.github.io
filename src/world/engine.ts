@@ -1,38 +1,41 @@
-// Runs the miniature robot town. No React and no site content in here: the page passes in
+// Runs the robot lab. No React and no site content in here: the page passes in
 // place ids and listens to events.
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
-import { box, C, clamp, damp, dist2, Kit, materials, visionUniforms, withWorldShader, type P2 } from './kit'
+import { C, clamp, damp, dist2, Kit, materials, visionUniforms, type P2 } from './kit'
 import { BOARD, heightAt, NavGrid, PathCursor, type PlanOptions, type Solid } from './nav'
 import { ArmBench, BENCH, type Block } from './arm'
-import { Cart, type Circle } from './cart'
-import { Dog, DOG_K, type Trick } from './dog'
-import { GUIDE_K, Humanoid, LOOK_CAMERA } from './humanoid'
 import { Post } from './post'
 import { Rig } from './rig'
-import { buildTown, FLOWERS, PANELS, PLAZA, type PlacedBuilding, type TownPlace } from './town'
+import { STYLES } from './stations'
+import { buildLab, CENTER, HALL, PLATFORM_TOUR, tote, type LabPlace, type PlacedStation } from './lab'
+import { Duck } from './robots/duck'
+import { Go2, type Trick } from './robots/go2'
+import { armPaint, labEnvironment, robotPaint } from './robots/look'
+import { M, RobotModel } from './robots/model'
+import { LOOK_CAMERA, RP1 } from './robots/rp1'
+import { Stretch, type Circle } from './robots/stretch'
 import { CLASS_COLORS, Futures, Lidar, LAYERS, Lines, Ribbon, type Layer } from './vision'
 
-export type Speaker = 'guide' | 'dog' | 'cart'
+export type Speaker = 'guide' | 'cart'
 export type WorldEvent =
   | { type: 'ready' }
   | { type: 'say'; who: Speaker; key: string | null; place?: string }
   | { type: 'going'; place: string }
   | { type: 'arrive'; place: string }
   | { type: 'hover'; place: string | null }
-  | { type: 'tap'; what: 'cart' | 'dog' | 'guide' | 'arm' | 'ground' }
+  | { type: 'tap'; what: 'cart' | 'dog' | 'duck' | 'guide' | 'ground' }
   | { type: 'placed'; count: number }
   | { type: 'crates'; away: number }
   | { type: 'close'; on: boolean }
   | { type: 'lost' }
 type Script = Generator<undefined, void, number>
-type Target = { kind: 'place'; id: string } | { kind: 'arm' } | { kind: 'guide' } | { kind: 'dog' } | { kind: 'cart' } | { kind: 'ground'; p: P2 } | { kind: 'block'; b: Block } | { kind: 'crate'; c: Crate }
+type Target = { kind: 'place'; id: string } | { kind: 'arm' } | { kind: 'guide' } | { kind: 'dog' } | { kind: 'duck' } | { kind: 'cart' } | { kind: 'ground'; p: P2 } | { kind: 'block'; b: Block } | { kind: 'crate'; c: Crate }
 interface Crate { mesh: THREE.Group; pos: THREE.Vector3; home: P2; held: boolean; dragged: boolean; since: number; vy: number }
 
 /** Destination id of the workbench; the page treats it like any other place. */
 export const ARM_PLACE = 'arm-bench'
-const CRATE = 0.58, CRATE_R = 0.4
+const CRATE = 0.56, CRATE_R = 0.4
 const CRATE_HOMES: P2[] = [{ x: 4.6, z: 0.75 }, { x: 5.35, z: 0.95 }, { x: 4.95, z: 1.6 }]
 
 const TIERS = [
@@ -44,10 +47,11 @@ const TIERS = [
 export class World {
   readonly canvas: HTMLCanvasElement
   readonly rig = new Rig()
-  readonly guide = new Humanoid()
-  readonly dog = new Dog()
-  readonly cart = new Cart()
-  readonly arm = new ArmBench()
+  readonly guide: RP1
+  readonly dog: Go2
+  readonly duck: Duck
+  readonly cart: Stretch
+  readonly arm: ArmBench
   readonly crates: Crate[] = []
   vision = false
   layers: Record<Layer, boolean> = Object.fromEntries(LAYERS.map(l => [l, true])) as Record<Layer, boolean>
@@ -58,11 +62,11 @@ export class World {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private post: Post | null = null
-  private sun = new THREE.DirectionalLight('#fff0da', 2.75)
+  private sun = new THREE.DirectionalLight('#fffaf3', 2.7)
   private nav: NavGrid
   private solids: Solid[]
-  private buildings: PlacedBuilding[]
-  private lines = new Lines(900)
+  private stations: PlacedStation[]
+  private lines = new Lines(1200)
   private lidar: Lidar
   private planLine = new Ribbon('#ffb27a', 0.13, true)
   private cartLine = new Ribbon('#ffd166', 0.13, true)
@@ -84,6 +88,7 @@ export class World {
   private visionT = 0
   private hover: Target | null = null
   private pointers = new Map<number, { x: number; y: number }>()
+  private twist = 0
   private press: { x: number; y: number; t: number; moved: boolean; id: number } | null = null
   private drag: { target: Target & { kind: 'block' | 'crate' }; id: number } | null = null
   private pinch = 0
@@ -96,7 +101,18 @@ export class World {
   private env: THREE.Texture
   private forcedTier = false
 
-  constructor(private container: HTMLElement, places: TownPlace[], private emit: (e: WorldEvent) => void, tier?: number) {
+  /** Loads the five robot models, then builds the scene around them. */
+  static async create(container: HTMLElement, places: LabPlace[], emit: (e: WorldEvent) => void, tier?: number) {
+    const load = (name: string, paint = robotPaint) => RobotModel.load(`${import.meta.env.BASE_URL}media/world/robots/${name}`, paint)
+    const [rp1, duck, go2, stretch, so101] = await Promise.all([load('rp1'), load('duck'), load('go2'), load('stretch'), load('so101', armPaint)])
+    return new World(container, places, emit, { rp1, duck, go2, stretch, so101 }, tier)
+  }
+  private constructor(private container: HTMLElement, places: LabPlace[], private emit: (e: WorldEvent) => void, robots: Record<'rp1' | 'duck' | 'go2' | 'stretch' | 'so101', RobotModel>, tier?: number) {
+    this.guide = new RP1(robots.rp1)
+    this.dog = new Go2(robots.go2)
+    this.duck = new Duck(robots.duck)
+    this.cart = new Stretch(robots.stretch)
+    this.arm = new ArmBench(robots.so101)
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
     this.canvas = this.renderer.domElement
     const gl = this.renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
@@ -109,48 +125,39 @@ export class World {
     this.canvas.setAttribute('aria-hidden', 'true')
     container.appendChild(this.canvas)
     this.renderer.toneMapping = THREE.NeutralToneMapping
-    this.renderer.toneMappingExposure = 0.92
+    this.renderer.toneMappingExposure = 1.2
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     visionUniforms.uVOn.value = 0
     visionUniforms.uVRadius.value = 0
 
-    // Light: one warm window, soft sky fill.
-    const pmrem = new THREE.PMREMGenerator(this.renderer), room = new RoomEnvironment()
-    this.env = pmrem.fromScene(room, 0.05).texture
-    pmrem.dispose()
+    // Light: rows of LED tubes as image-based light, one soft key for shadows, cool rim.
+    this.env = labEnvironment(this.renderer)
     this.scene.environment = this.env
-    this.scene.environmentIntensity = 0.3
-    this.scene.background = new THREE.Color(C.table)
-    this.scene.add(new THREE.HemisphereLight('#eef4ff', '#cfc2ac', 0.78))
-    this.sun.position.set(-13, 21, 9)
+    this.scene.environmentIntensity = 0.75
+    this.scene.background = new THREE.Color(HALL)
+    this.scene.fog = new THREE.Fog(HALL, 46, 88)
+    const rim = new THREE.DirectionalLight('#a9c8ff', 0.7)
+    rim.position.set(14, 9, -6)
+    this.scene.add(rim)
+    this.sun.position.set(6, 22, 11)
     this.sun.castShadow = true
-    Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 15, bottom: -15, near: 4, far: 52 })
-    this.sun.shadow.bias = -0.0004
-    this.sun.shadow.normalBias = 0.035
-    this.sun.shadow.radius = 5
+    Object.assign(this.sun.shadow.camera, { left: -16, right: 16, top: 12, bottom: -12, near: 4, far: 48 })
+    this.sun.shadow.bias = -0.0002
+    this.sun.shadow.normalBias = 0.012
+    this.sun.shadow.radius = 3
     this.scene.add(this.sun)
 
     const root = new THREE.Group()
     this.scene.add(root)
-    const town = buildTown(root, places)
-    const tableMat = withWorldShader(new THREE.MeshStandardMaterial({ color: C.table, roughness: 0.95 }), 0.22)
-    town.table.material = tableMat
-    town.table.receiveShadow = true
-    root.add(town.table)
-    this.solids = town.solids
-    this.buildings = town.buildings
+    const lab = buildLab(root, places)
+    this.solids = lab.solids
+    this.stations = lab.stations
     this.nav = new NavGrid(this.solids)
-    root.add(this.guide.root, this.dog.root, this.cart.root, this.arm.root)
+    root.add(this.guide.model.root, this.dog.model.root, this.duck.model.root, this.cart.model.root, this.arm.root, ...this.cart.parcels.map(p => p.mesh))
 
     for (const home of CRATE_HOMES) {
-      const k = new Kit().add(box(CRATE - 0.05, CRATE - 0.05, CRATE - 0.05, 0.02), C.woodDark)
-      for (const s of [-1, 1]) for (const v of [-1, 1]) {
-        const e = CRATE / 2 - 0.045
-        k.add(box(CRATE, 0.09, 0.09, 0.015), C.wood, { p: [0, v * e, s * e] }).add(box(0.09, 0.09, CRATE, 0.015), C.wood, { p: [s * e, v * e, 0] }).add(box(0.09, CRATE, 0.09, 0.015), C.wood, { p: [s * e, 0, v * e] })
-      }
-      k.add(box(0.2, 0.2, CRATE + 0.004, 0.01), C.accent).add(box(CRATE + 0.004, 0.2, 0.2, 0.01), C.accent)
-      const mesh = k.build()
+      const mesh = tote(new Kit(), 0, 0, 0, CRATE + 0.06, CRATE, CRATE).build()
       root.add(mesh)
       this.crates.push({ mesh, home, pos: new THREE.Vector3(home.x, CRATE / 2, home.z), held: false, dragged: false, since: 0, vy: 0 })
     }
@@ -159,17 +166,18 @@ export class World {
     const t = TIERS[this.tier]
     this.lidar = new Lidar(t.cloud, t.rays)
     this.futures = new Futures(this.ghostGeometry())
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.accent, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }))
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.amber, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }))
     this.ring.renderOrder = 4
     for (let i = 0; i < 2; i++) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.43).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffb27a', transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }))
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.42).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffb27a', transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }))
       this.steps.push(m)
       root.add(m)
     }
     root.add(this.lines.mesh, this.lidar.points, this.planLine.mesh, this.cartLine.mesh, this.futures.group, this.ring)
 
-    this.guide.teleport({ x: PLAZA.x + 0.2, z: PLAZA.z + 0.5 }, 0.6)
-    this.dog.teleport({ x: PLAZA.x - 1.0, z: PLAZA.z + 0.9 }, 0.9)
+    this.guide.teleport({ x: CENTER.x + 0.1, z: CENTER.z + 0.2 }, 0.6)
+    this.dog.teleport({ x: CENTER.x - 1.35, z: CENTER.z + 0.5 }, 0.9)
+    this.duck.teleport({ x: CENTER.x + 1.5, z: CENTER.z + 1.2 }, 0.2)
     this.arm.onPlaced = () => this.emit({ type: 'placed', count: this.arm.placed })
     this.cart.onReplan = why => { this.say('cart', why === 'box' ? 'detour' : 'yield'); this.planFlash = 3.5 }
     this.script = this.autonomous(true)
@@ -182,18 +190,23 @@ export class World {
   private planFlash = 0
   private near = false
 
+  /** Light stand-in for the guide, built from its joint positions. */
   private ghostGeometry() {
+    const m = this.guide.model, list: THREE.BufferGeometry[] = []
     this.guide.teleport({ x: 0, z: 0 }, 0)
-    this.guide.update(0.016, new THREE.Vector3(0, 5, 20))
-    this.guide.root.updateMatrixWorld(true)
-    const list: THREE.BufferGeometry[] = []
-    this.guide.root.traverse(o => {
-      if (!(o instanceof THREE.Mesh) || !o.visible) return
-      for (let p = o.parent; p; p = p.parent) if (!p.visible) return
-      const g = new THREE.BufferGeometry()
-      g.setAttribute('position', o.geometry.attributes.position.clone())
-      list.push(g.applyMatrix4(o.matrixWorld))
-    })
+    for (let i = 0; i < 40; i++) this.guide.update(0.03, new THREE.Vector3(0, 5, 20))
+    m.root.updateMatrixWorld(true)
+    const at = (link: string) => new THREE.Vector3().setFromMatrixPosition(m.links.get(link)!.matrixWorld), up = new THREE.Vector3(0, 1, 0)
+    const bone = (a: THREE.Vector3, b: THREE.Vector3, r: number) => {
+      const g = new THREE.CapsuleGeometry(r, a.distanceTo(b), 3, 8), q = new THREE.Quaternion().setFromUnitVectors(up, b.clone().sub(a).normalize())
+      list.push(g.applyMatrix4(new THREE.Matrix4().compose(a.clone().add(b).multiplyScalar(0.5), q, new THREE.Vector3(1, 1, 1))))
+    }
+    for (const s of ['left', 'right']) {
+      bone(at(`${s}_hip_yaw_link`), at(`${s}_knee_link`), 0.12); bone(at(`${s}_knee_link`), at(`${s}_ankle_pitch_link`), 0.09)
+      bone(at(`${s}_shoulder_roll_link`), at(`${s}_elbow_link`), 0.08); bone(at(`${s}_elbow_link`), at(`${s}_wrist_pitch_link`), 0.07)
+    }
+    const hip = at('base_link'), top = hip.clone().setY(hip.y + 0.3 * M)
+    bone(hip, top, 0.24); bone(top.clone().setY(top.y + 0.2 * M), top.clone().setY(top.y + 0.23 * M), 0.17)
     const merged = mergeGeometries(list)
     list.forEach(g => g.dispose())
     return merged
@@ -283,8 +296,8 @@ export class World {
   }
   overview() { this.rig.overview() }
   zoom(f: number) { this.rig.zoom(f) }
-  trick() { const all: Trick[] = ['jump', 'spin', 'bow', 'paw']; this.dog.play(all[(all.indexOf(this.lastTrick) + 1) % 4]); this.lastTrick = this.dog.trick!; this.say('dog', 'dog') }
-  private lastTrick: Trick = 'paw'
+  trick() { const all: Trick[] = ['paw', 'bow', 'spin', 'jump']; this.lastTrick = all[(all.indexOf(this.lastTrick) + 1) % 4]; this.dog.play(this.lastTrick) }
+  private lastTrick: Trick = 'jump'
   /** Drop one of the crates right in front of the rover. */
   blockCart() {
     const c = this.crates.filter(x => !x.held && !x.dragged).sort((a, b) => dist2({ x: b.pos.x, z: b.pos.z }, this.cart.pos) - dist2({ x: a.pos.x, z: a.pos.z }, this.cart.pos))[0]
@@ -296,7 +309,6 @@ export class World {
 
   // ── Guide behaviour ──
   private command(s: Script) {
-    this.guide.setProp('none')
     this.guide.gesture = 'none'
     this.guide.crouch = 0
     this.guide.look = null
@@ -308,7 +320,8 @@ export class World {
   private legOptions(ignore?: Crate): PlanOptions {
     const extra: Circle[] = this.crates.filter(c => c !== ignore && !c.held && !c.dragged).map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R }))
     if (this.cart.speed < 0.15) extra.push({ ...this.cart.pos, r: 0.62 })
-    return { radius: 0.34, kind: 'legs', extra }
+    if (!this.duck.moving) extra.push({ ...this.duck.pos, r: 0.2 })
+    return { radius: 0.42, kind: 'legs', extra }
   }
   private *wait(s: number): Script { while (s > 0) s -= yield undefined }
   private *face(yaw: number): Script { this.guide.turnTo = yaw; let t = 0; while (this.guide.turnTo !== null && t < 2) t += yield undefined }
@@ -348,21 +361,20 @@ export class World {
     }
     if (!paths.length) return
     this.futures.show(paths)
-    this.guide.gesture = 'think'
     this.say('guide', 'imagining')
     yield* this.wait(this.futures.duration)
     this.guide.gesture = 'none'
   }
 
   private door(place: string): { stand: P2; look: P2; top: number } {
-    if (place === ARM_PLACE) return { stand: { x: BENCH.x - BENCH.w / 2 - 0.62, z: BENCH.z + 0.1 }, look: { x: BENCH.x, z: BENCH.z }, top: 1.4 }
-    const b = this.buildings.find(x => x.id === place)
-    return b ? { stand: b.plot.door, look: b.plot, top: b.top } : { stand: PLAZA, look: PLAZA, top: 1 }
+    if (place === ARM_PLACE) return { stand: { x: BENCH.x - BENCH.w / 2 - 0.62, z: BENCH.z + 0.1 }, look: { x: BENCH.x, z: BENCH.z }, top: BENCH.top }
+    const b = this.stations.find(x => x.id === place)
+    return b ? { stand: b.plot.door, look: b.plot, top: b.top } : { stand: CENTER, look: CENTER, top: 1 }
   }
   private focusPlace(place: string) {
     const d = this.door(place), arm = place === ARM_PLACE
-    if (arm) this.rig.focus(new THREE.Vector3(BENCH.x - 0.3, 1.0, BENCH.z), 15, true, 0.42, 0.62)
-    else this.rig.focus(new THREE.Vector3((d.stand.x * 0.9 + d.look.x * 1.1) / 2, heightAt(d.look.x, d.look.z) + 1.05, (d.stand.z * 0.9 + d.look.z * 1.1) / 2), 17, true, 0.5, 0.42)
+    if (arm) this.rig.focus(new THREE.Vector3(BENCH.x, BENCH.top + 0.22, BENCH.z), 7.2, true, 0.3, 0.55)
+    else this.rig.focus(new THREE.Vector3(d.look.x + (d.stand.x - d.look.x) * 0.42, heightAt(d.look.x, d.look.z) + 1.45, d.look.z + (d.stand.z - d.look.z) * 0.42), 13, true, Math.atan2(d.stand.x - d.look.x, d.stand.z - d.look.z) * 0.56 + 0.3, 0.26)
   }
 
   private *visiting(place: string): Script {
@@ -374,7 +386,7 @@ export class World {
     else { this.say('guide', 'going', place); yield* this.wait(0.45) }
     this.say('guide', 'going', place)
     g.look = null
-    const ok = yield* this.walk(d.stand, 2.35)
+    const ok = yield* this.walk(d.stand, 1.95)
     const cam = this.rig.camera.position
     // Stand half towards the visitor, half towards the thing being introduced.
     const toCam = Math.atan2(cam.x - g.pos.x, cam.z - g.pos.z)
@@ -385,7 +397,7 @@ export class World {
     this.focusPlace(place)
     this.emit({ type: 'arrive', place })
     yield* this.wait(3.5)
-    if (place === ARM_PLACE) { g.gesture = 'think'; yield* this.face(this.yawTo(BENCH)); g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z) } else g.gesture = 'none'
+    if (place === ARM_PLACE) { g.gesture = 'none'; yield* this.face(this.yawTo(BENCH)); g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z) } else g.gesture = 'none'
     while (this.current === place) yield undefined
     yield* this.autonomous(false)
   }
@@ -410,49 +422,49 @@ export class World {
       if (stray) { yield* this.tidy(stray); continue }
       switch (i % 5) {
         case 0:
-          if (!(yield* this.walk({ x: FLOWERS.x, z: FLOWERS.z + 0.85 }, 1.3))) break
-          yield* this.face(Math.PI)
-          g.setProp('can'); g.gesture = 'water'; g.look = new THREE.Vector3(FLOWERS.x, 0.2, FLOWERS.z)
-          yield* this.wait(5.5)
+          // Joint check on the test mat.
+          if (!(yield* this.walk({ x: CENTER.x + 0.3, z: CENTER.z + 0.3 }, 1.25))) break
+          yield* this.face(cam())
+          g.gesture = 'calibrate'
+          yield* this.wait(5.7)
           break
         case 1:
-          if (!(yield* this.walk({ x: PANELS.x + 0.1, z: PANELS.z + 0.95 }, 1.35))) break
-          yield* this.face(Math.PI)
-          g.setProp('wrench'); g.gesture = 'fix'; g.crouch = 0.25; g.look = new THREE.Vector3(PANELS.x, 0.6, PANELS.z)
-          yield* this.wait(5.5)
+          // Stairs up, ramp down.
+          for (const p of PLATFORM_TOUR) if (!(yield* this.walk(p, 1.25))) break
+          yield* this.wait(0.8)
           break
         case 2:
-          if (!(yield* this.walk({ x: BENCH.x - BENCH.w / 2 - 0.6, z: BENCH.z + 0.2 }, 1.35))) break
+          if (!(yield* this.walk({ x: BENCH.x - BENCH.w / 2 - 0.6, z: BENCH.z + 0.2 }, 1.25))) break
           yield* this.face(this.yawTo(BENCH))
-          g.gesture = 'think'; g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z)
+          g.gesture = 'inspect'; g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z)
           yield* this.wait(5)
           break
         case 3: {
-          const b = this.buildings[Math.floor(Math.random() * this.buildings.length)]
-          if (!b || !(yield* this.walk(b.plot.door, 1.35))) break
+          const b = this.stations[Math.floor(Math.random() * this.stations.length)]
+          if (!b || !(yield* this.walk(b.plot.door, 1.25))) break
           yield* this.face(this.yawTo(b.plot))
-          yield* this.wait(2.5)
+          g.gesture = 'inspect'
+          yield* this.wait(4)
           break
         }
         default:
-          if (!(yield* this.walk({ x: PLAZA.x + 0.3, z: PLAZA.z + 0.4 }, 1.35))) break
+          if (!(yield* this.walk({ x: CENTER.x + 0.3, z: CENTER.z + 0.4 }, 1.25))) break
           yield* this.face(cam())
           g.look = LOOK_CAMERA; g.gesture = 'wave'
           yield* this.wait(2.8)
       }
       g.gesture = 'none'
       g.crouch = 0
-      g.setProp('none')
       yield* this.wait(1.4)
     }
   }
 
   /** Carry a box somebody left behind back to its pile. */
   private *tidy(c: Crate): Script {
-    const g = this.guide, near = (p: P2) => { const a = Math.atan2(g.pos.x - p.x, g.pos.z - p.z); return { x: p.x + Math.sin(a) * 0.9, z: p.z + Math.cos(a) * 0.9 } }
+    const g = this.guide, near = (p: P2) => { const a = Math.atan2(g.pos.x - p.x, g.pos.z - p.z); return { x: p.x + Math.sin(a) * 0.86, z: p.z + Math.cos(a) * 0.86 } }
     const valid = () => !c.dragged && !c.held
     this.say('guide', 'tidy')
-    yield* this.walk(near({ x: c.pos.x, z: c.pos.z }), 1.6, undefined)
+    yield* this.walk(near({ x: c.pos.x, z: c.pos.z }), 1.4)
     if (!valid() || dist2(g.pos, { x: c.pos.x, z: c.pos.z }) > 1.3) { c.since = this.time; return }
     yield* this.face(this.yawTo({ x: c.pos.x, z: c.pos.z }))
     g.look = c.pos
@@ -466,7 +478,7 @@ export class World {
     g.crouch = 0
     g.look = null
     yield* this.wait(0.55)
-    yield* this.walk(near(c.home), 1.25, c)
+    yield* this.walk(near(c.home), 1.05, c)
     yield* this.face(this.yawTo(c.home))
     g.crouch = 1
     yield* this.wait(0.7)
@@ -506,12 +518,30 @@ export class World {
         if (this.nav.free(n, { radius: 0.24, kind: 'legs' })) { d.pos = n; break }
       }
     }
-    d.update(dt, clamp(gap * 0.95, 1.2, 3.4))
+    d.update(dt, clamp(gap * 0.9, 1.0, 3))
+  }
+
+  /** The duck potters about inside the lane, stops to look around, and watches whoever is close. */
+  private duckWait = 3
+  private updateDuck(dt: number) {
+    const d = this.duck, near = (p: P2, r: number) => dist2(d.pos, p) < r
+    d.hold = near({ x: this.guide.pos.x + this.guide.vel.x * 0.4, z: this.guide.pos.z + this.guide.vel.z * 0.4 }, 0.7) || near(this.dog.pos, 0.75)
+    if (d.excited > 0) { d.follow(null); d.look = this.rig.camera.position; this.duckWait = 2 }
+    else if (!d.moving) {
+      d.look = near(this.guide.pos, 3) ? this.guide.headTop : null
+      this.duckWait -= dt
+      if (this.duckWait <= 0) {
+        this.duckWait = 2.5 + Math.random() * 4
+        const to = { x: -0.4 + Math.random() * 4.2, z: -0.5 + Math.random() * 3 }
+        d.follow(this.nav.plan(d.pos, to, { ...this.legOptions(), radius: 0.3, extra: this.crates.map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R })) }))
+      }
+    } else d.look = null
+    d.update(dt)
   }
 
   // ── Crates ──
   private dropCrate(c: Crate, p: P2, from: number) {
-    const others: Circle[] = [...this.crates.filter(o => o !== c && !o.held).map(o => ({ x: o.pos.x, z: o.pos.z, r: 0.34 })), { ...this.guide.pos, r: 0.25 }, { ...this.dog.pos, r: 0.3 }, { ...this.cart.pos, r: 1.0 }]
+    const others: Circle[] = [...this.crates.filter(o => o !== c && !o.held).map(o => ({ x: o.pos.x, z: o.pos.z, r: 0.34 })), { ...this.guide.pos, r: 0.25 }, { ...this.dog.pos, r: 0.3 }, { ...this.duck.pos, r: 0.2 }, { ...this.cart.pos, r: 1.0 }]
     const home = dist2(p, c.home) < 0.6
     const q = home ? c.home : this.nav.nearestFree(p, { radius: 0.34, kind: 'legs', extra: others }) ?? c.home
     c.pos.set(q.x, Math.max(from, heightAt(q.x, q.z) + CRATE / 2), q.z)
@@ -546,17 +576,17 @@ export class World {
     let best: Target | null = null, bd = Infinity
     const offer = (d: number, t: Target) => { if (d < bd) { bd = d; best = t } }
     const v = (a: number, b: number, c: number) => new THREE.Vector3(a, b, c)
-    for (const b of this.arm.blocks) if (!b.held) offer(this.sphere(v(BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z), 0.22 + pad * 0.8) - 1.5, { kind: 'block', b })
+    for (const b of this.arm.blocks) if (!b.held) offer(this.sphere(v(BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z), 0.1 + pad * 0.8) - 1.5, { kind: 'block', b })
     for (const c of this.crates) if (!c.held) offer(this.sphere(c.pos, 0.36 + pad * 0.6) - 1, { kind: 'crate', c })
-    const g = this.guide.pos, gy = heightAt(g.x, g.z), d = this.dog.pos, c = this.cart.pos, cy = this.cart.root.position.y
+    const g = this.guide.pos, gy = heightAt(g.x, g.z), d = this.dog.pos, u = this.duck.pos, c = this.cart.pos
     offer(this.aabb(v(g.x - 0.35 - pad, gy, g.z - 0.35 - pad), v(g.x + 0.35 + pad, gy + 2.6, g.z + 0.35 + pad)) - 0.8, { kind: 'guide' })
     offer(this.sphere(v(d.x, heightAt(d.x, d.z) + 0.45, d.z), 0.5 + pad) - 0.8, { kind: 'dog' })
-    offer(this.sphere(v(c.x, cy + 0.45, c.z), 0.62 + pad) - 0.8, { kind: 'cart' })
-    offer(this.aabb(v(BENCH.x - BENCH.w / 2, 0, BENCH.z - BENCH.d / 2), v(BENCH.x + BENCH.w / 2, 0.95, BENCH.z + BENCH.d / 2)), { kind: 'arm' })
-    offer(this.aabb(v(BENCH.x - 0.5, 0.9, BENCH.z - 1.1), v(BENCH.x + 0.5, 2.6, BENCH.z + 0.3)), { kind: 'arm' })
-    for (const b of this.buildings) {
-      const r = Math.max(b.group.userData.r ?? 1.1, 0.8)
-      offer(this.aabb(v(b.plot.x - r, heightAt(b.plot.x, b.plot.z), b.plot.z - r * 0.9), v(b.plot.x + r, b.top, b.plot.z + r * 0.9)), { kind: 'place', id: b.id })
+    offer(this.sphere(v(u.x, heightAt(u.x, u.z) + 0.5, u.z), 0.45 + pad) - 0.8, { kind: 'duck' })
+    offer(this.aabb(v(c.x - 0.4 - pad, 0, c.z - 0.4 - pad), v(c.x + 0.4 + pad, 2.7, c.z + 0.4 + pad)) - 0.8, { kind: 'cart' })
+    offer(this.aabb(v(BENCH.x - BENCH.w / 2, 0, BENCH.z - BENCH.d / 2), v(BENCH.x + BENCH.w / 2, BENCH.top + 0.9, BENCH.z + BENCH.d / 2)), { kind: 'arm' })
+    for (const b of this.stations) {
+      const [hx, hz] = STYLES[b.style].size, side = Math.abs(Math.sin(b.plot.yaw)) > 0.7, rx = side ? hz : hx, rz = side ? hx : hz
+      offer(this.aabb(v(b.plot.x - rx, heightAt(b.plot.x, b.plot.z), b.plot.z - rz), v(b.plot.x + rx, b.top, b.plot.z + rz)), { kind: 'place', id: b.id })
     }
     const top = this.onPlane(1), flat = this.onPlane(0)
     if (top && heightAt(top.x, top.z) > 0.98) offer(top.distanceTo(this.ray.ray.origin), { kind: 'ground', p: { x: top.x, z: top.z } })
@@ -570,6 +600,7 @@ export class World {
     if (t.kind === 'place') this.visit(t.id)
     else if (t.kind === 'arm' || t.kind === 'block') this.visit(ARM_PLACE)
     else if (t.kind === 'dog') { this.trick(); this.emit({ type: 'tap', what: 'dog' }) }
+    else if (t.kind === 'duck') { this.duck.excited = 2.6; this.emit({ type: 'tap', what: 'duck' }) }
     else if (t.kind === 'cart') this.emit({ type: 'tap', what: 'cart' })
     else if (t.kind === 'guide') {
       this.emit({ type: 'tap', what: 'guide' })
@@ -580,7 +611,7 @@ export class World {
     const g = this.guide
     yield* this.face(Math.atan2(this.rig.camera.position.x - g.pos.x, this.rig.camera.position.z - g.pos.z))
     g.look = LOOK_CAMERA
-    g.gesture = Math.random() > 0.5 ? 'cheer' : 'wave'
+    g.gesture = 'wave'
     this.say('guide', 'hello')
     yield* this.wait(2.8)
     g.gesture = 'none'
@@ -594,7 +625,7 @@ export class World {
     else yield* this.wait(0.3)
     this.guide.look = null
     this.say('guide', 'onmyway')
-    yield* this.walk(p, 2.1)
+    yield* this.walk(p, 1.8)
     this.guide.look = LOOK_CAMERA
     this.say('guide', 'arrived')
     yield* this.wait(3)
@@ -623,6 +654,7 @@ export class World {
         this.press = null
         const [a, b] = [...this.pointers.values()]
         this.pinch = Math.hypot(a.x - b.x, a.y - b.y)
+        this.twist = Math.atan2(b.y - a.y, b.x - a.x)
         return
       }
       this.press = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false, id: e.pointerId }
@@ -635,9 +667,13 @@ export class World {
       const dx = e.clientX - prev.x, dy = e.clientY - prev.y
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
       if (this.pointers.size === 2) {
-        const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y)
-        if (this.pinch > 0 && d > 0) this.rig.zoom(this.pinch / d)
+        const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y), turn = Math.atan2(b.y - a.y, b.x - a.x)
+        if (this.pinch > 0 && d > 0) {
+          this.rig.zoom(this.pinch / d)
+          this.rig.turn(Math.atan2(Math.sin(turn - this.twist), Math.cos(turn - this.twist)))
+        }
         this.pinch = d
+        this.twist = turn
         this.rig.pan(dx / 2, dy / 2)
         return
       }
@@ -646,6 +682,8 @@ export class World {
       this.press.moved = true
       if (this.drag) this.dragTo(e.clientX, e.clientY)
       else if (e.buttons & 2 || e.shiftKey) this.rig.pan(dx, dy)
+      // A narrow screen cannot hold the whole hall: one finger moves along it, two fingers zoom and turn.
+      else if (e.pointerType === 'touch' && this.rig.portrait) this.rig.pan(dx, this.expanded ? dy : 0)
       else this.rig.rotate(dx, e.pointerType === 'touch' && !this.expanded ? 0 : dy)
     })
     const up = (e: PointerEvent, cancelled: boolean) => {
@@ -684,8 +722,8 @@ export class World {
     if (t.kind === 'block') {
       if (t.b.held) return
       t.b.dragged = true
-      const p = this.onPlane(BENCH.top + 0.42)
-      if (p) t.b.pos.set(clamp(p.x - BENCH.x, -BENCH.w / 2 - 0.2, BENCH.w / 2 + 0.2), BENCH.top + 0.46, clamp(p.z - BENCH.z, -BENCH.d / 2 - 0.1, BENCH.d / 2 + 0.2))
+      const p = this.onPlane(BENCH.top + 0.2)
+      if (p) t.b.pos.set(clamp(p.x - BENCH.x, -BENCH.w / 2 - 0.2, BENCH.w / 2 + 0.2), BENCH.top + 0.22, clamp(p.z - BENCH.z, -BENCH.d / 2 - 0.1, BENCH.d / 2 + 0.2))
     } else if (!t.c.held) {
       t.c.dragged = true
       let p = this.onPlane(1.5)
@@ -696,7 +734,7 @@ export class World {
   private endDrag() {
     const t = this.drag!.target
     this.drag = null
-    if (t.kind === 'block' && t.b.dragged) { t.b.dragged = false; t.b.vy = 0; this.arm.settle(t.b); if (t.b.pos.y < BENCH.top + 0.2) t.b.pos.y = BENCH.top + 0.3 }
+    if (t.kind === 'block' && t.b.dragged) { t.b.dragged = false; t.b.vy = 0; this.arm.settle(t.b); if (t.b.pos.y < BENCH.top + 0.1) t.b.pos.y = BENCH.top + 0.15 }
     if (t.kind === 'crate' && t.c.dragged) { t.c.dragged = false; this.dropCrate(t.c, { x: t.c.pos.x, z: t.c.pos.z }, t.c.pos.y) }
   }
   private cancelDrag() { if (this.drag) this.endDrag() }
@@ -711,25 +749,23 @@ export class World {
     g.hold = this.cart.speed > 0.3 && dist2(ahead, this.cart.pos) < 1.05
     g.update(dt, cam.position)
     this.updateDog(dt)
+    this.updateDuck(dt)
     const boxes = this.crates.filter(c => !c.held && !c.dragged).map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R }))
-    this.cart.update(dt, this.nav, boxes, [{ ...g.pos, r: 0.32 }, { ...this.dog.pos, r: 0.36 }])
+    this.cart.update(dt, this.nav, boxes, [{ ...g.pos, r: 0.32 }, { ...this.dog.pos, r: 0.36 }, { ...this.duck.pos, r: 0.2 }])
     this.arm.selfDemo = this.current !== ARM_PLACE
     this.arm.update(dt)
     this.updateCrates(dt)
     this.rig.follow(new THREE.Vector3(g.pos.x, 0, g.pos.z))
     this.rig.update(dt)
-    // Tell the page when the town fills the view, so text over it can get a backing.
+    const fog = this.scene.fog as THREE.Fog
+    fog.near = this.rig.dist + 8; fog.far = this.rig.dist + 50
+    // Tell the page when the lab fills the view, so text over it can get a backing.
     const near = this.rig.dist < this.rig.fitDistance() * 0.9
     if (near !== this.near) { this.near = near; this.emit({ type: 'close', on: near }) }
-    for (const b of this.buildings) {
-      const s = damp(b.group.scale.y, this.hover?.kind === 'place' && this.hover.id === b.id ? 1.045 : 1, 12, dt)
-      b.group.scale.setScalar(s)
-    }
     this.updateVision(dt)
     this.updateAnchors()
     if (this.post) {
       this.post.amount = 1 - clamp(this.visionT * 6, 0, 1)
-      this.post.tilt = this.vision ? 0.2 : this.rig.mode === 'focus' ? 1.4 : 1
       this.post.render(this.renderer, this.scene, cam)
     } else this.renderer.render(this.scene, cam)
     this.renderInset()
@@ -740,12 +776,9 @@ export class World {
     if (!this.pip || !this.vision || this.visionT < 0.3) return
     const a = this.pip.getBoundingClientRect(), b = this.canvas.getBoundingClientRect()
     if (a.width < 10) return
-    const head = this.guide.bones.head
-    head.updateWorldMatrix(true, false)
-    // Head yaw, fixed downward tilt: what a walking robot needs to see.
-    const yaw = this.guide.yaw + this.guide.headYaw
-    this.headCam.position.setFromMatrixPosition(head.matrixWorld)
-    this.headCam.position.add(new THREE.Vector3(Math.sin(yaw) * 0.42, 0.3, Math.cos(yaw) * 0.42))
+    // The camera sits in the head frame; the waist does the turning.
+    const yaw = this.guide.yaw + this.guide.waist, p = this.guide.headTop
+    this.headCam.position.set(p.x + Math.sin(yaw) * 0.32, p.y - 0.18, p.z + Math.cos(yaw) * 0.32)
     this.headCam.rotation.set(-0.42, yaw + Math.PI, 0, 'YXZ')
     this.headCam.aspect = a.width / a.height
     this.headCam.updateProjectionMatrix()
@@ -766,7 +799,8 @@ export class World {
     this.visionT = clamp(this.visionT + (this.vision ? dt / 1.7 : -dt / 0.55), 0, 1)
     const on = this.visionT
     u.uVOn.value = on > 0 ? 1 : 0
-    ;(this.scene.background as THREE.Color).set(on > 0.5 ? '#101a26' : C.table)
+    ;(this.scene.background as THREE.Color).set(on > 0.5 ? '#0b1117' : HALL)
+    ;(this.scene.fog as THREE.Fog).color.copy(this.scene.background as THREE.Color)
     u.uVRadius.value = on >= 1 ? 1e4 : Math.pow(on, 2.1) * 75
     u.uVOrigin.value.set(g.pos.x, 0, g.pos.z)
     const show = clamp(on * 2.2 - 0.35, 0, 1), L = (l: Layer) => (this.layers[l] ? show : 0)
@@ -776,10 +810,11 @@ export class World {
     if (this.lidar.points.visible && dt > 0) {
       const eye = new THREE.Vector3(g.pos.x, heightAt(g.pos.x, g.pos.z) + 2.5, g.pos.z), y = (p: P2) => heightAt(p.x, p.z)
       const moving: Solid[] = [
-        { ...this.cart.pos, hx: 0.36, hz: 0.56, yaw: this.cart.yaw, y0: y(this.cart.pos) + 0.1, y1: y(this.cart.pos) + 0.8 },
-        { ...this.dog.pos, hx: 0.18, hz: 0.5, yaw: this.dog.yaw, y0: y(this.dog.pos) + 0.3, y1: y(this.dog.pos) + 0.75 },
+        { ...this.cart.pos, hx: 0.3, hz: 0.3, yaw: this.cart.yaw, y0: 0.05, y1: 0.35 }, { ...this.cart.pos, r: 0.1, y0: 0.3, y1: 2.6 },
+        { ...this.dog.pos, hx: 0.2, hz: 0.55, yaw: this.dog.yaw, y0: y(this.dog.pos) + 0.35, y1: y(this.dog.pos) + 0.75 },
+        { ...this.duck.pos, r: 0.18, y0: 0.1, y1: 0.85 },
         ...this.crates.filter(c => !c.held).map(c => ({ x: c.pos.x, z: c.pos.z, hx: CRATE / 2, hz: CRATE / 2, yaw: c.mesh.rotation.y, y0: c.pos.y - CRATE / 2, y1: c.pos.y + CRATE / 2 })),
-        ...this.arm.blocks.map(b => ({ x: BENCH.x + b.pos.x, z: BENCH.z + b.pos.z, hx: 0.15, hz: 0.15, yaw: b.yaw, y0: b.pos.y - 0.15, y1: b.pos.y + 0.15 })),
+        ...this.arm.blocks.map(b => ({ x: BENCH.x + b.pos.x, z: BENCH.z + b.pos.z, hx: 0.07, hz: 0.07, yaw: b.yaw, y0: b.pos.y - 0.07, y1: b.pos.y + 0.07 })),
       ]
       this.lidar.scan(dt, this.time, eye, this.solids, moving, 16)
     }
@@ -795,16 +830,15 @@ export class World {
         dets.push({ key, p: new THREE.Vector3(x, y + hy + 0.08, z), d })
       }
       const c = this.cart.pos, d = this.dog.pos
-      add('cart', CLASS_COLORS.cart, c.x, this.cart.root.position.y + 0.48, c.z, 0.5, 0.52, 0.72, this.cart.yaw, 40)
-      add('dog', CLASS_COLORS.robot, d.x, heightAt(d.x, d.z) + 0.44 * DOG_K, d.z, 0.3, 0.44 * DOG_K, 0.76, this.dog.yaw, 40)
+      add('cart', CLASS_COLORS.cart, c.x, 1.35, c.z, 0.4, 1.35, 0.42, this.cart.yaw, 40)
+      add('dog', CLASS_COLORS.robot, d.x, heightAt(d.x, d.z) + 0.42, d.z, 0.33, 0.42, 0.68, this.dog.yaw, 40)
+      add('duck', CLASS_COLORS.robot, this.duck.pos.x, 0.5, this.duck.pos.z, 0.26, 0.5, 0.26, this.duck.yaw, 40)
       for (const k of this.crates) if (!k.held) add('crate', CLASS_COLORS.box, k.pos.x, k.pos.y, k.pos.z, 0.34, 0.34, 0.34, k.mesh.rotation.y)
-      for (const b of this.arm.blocks) add('block', CLASS_COLORS.block, BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z, 0.19, 0.19, 0.19, b.yaw, 6)
+      for (const b of this.arm.blocks) add('block', CLASS_COLORS.block, BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z, 0.085, 0.085, 0.085, b.yaw, 6)
     }
     if (L('joints') > 0.3) {
-      const b = g.bones
-      for (const o of [b.pelvis, b.torso, b.head, ...b.upper, ...b.fore, ...b.hand, ...b.thigh, ...b.shin, ...b.foot]) this.lines.axes(o, 0.2)
-      for (const o of [this.dog.bones.body, this.dog.bones.head, ...this.dog.bones.upper, ...this.dog.bones.lower]) this.lines.axes(o, 0.13)
-      for (const o of this.arm.joints) this.lines.axes(o, 0.34)
+      for (const [m, len] of [[g.model, 0.17], [this.dog.model, 0.12], [this.duck.model, 0.09], [this.cart.model, 0.14]] as const) for (const j of m.joints.values()) this.lines.axes(j.node, len)
+      for (const o of this.arm.joints) this.lines.axes(o, 0.14)
     }
     if (L('plan') > 0.3) for (let i = 1; i < this.arm.plannedPath.length; i++) this.lines.seg(this.arm.plannedPath[i - 1], this.arm.plannedPath[i], '#ffb27a')
     this.lines.end()
@@ -826,7 +860,7 @@ export class World {
     this.ring.scale.setScalar(1 + Math.sin(this.time * 4) * 0.1)
     this.steps.forEach((m, i) => {
       const f = g.gait.feet[i], p = g.gait.upcoming(i)
-      m.position.set(p.x * GUIDE_K, p.y * GUIDE_K + 0.07, p.z * GUIDE_K)
+      m.position.set(p.x * M, p.y * M + 0.05, p.z * M)
       m.rotation.y = f.swinging ? f.toYaw : f.yaw
       ;(m.material as THREE.MeshBasicMaterial).opacity = L('plan') * (f.swinging ? 0.9 : 0.35)
       m.visible = L('plan') > 0.05
@@ -839,24 +873,36 @@ export class World {
     return { x: (v.x + 1) / 2 * this.size.w, y: (1 - v.y) / 2 * this.size.h, ok: v.z < 1 }
   }
   private widths = new WeakMap<HTMLElement, { at: number; half: number }>()
-  private pin(el: HTMLElement, p: THREE.Vector3) {
+  /** The name block, in canvas coordinates; station labels keep clear of it. */
+  private title = { at: -1, right: 0, bottom: 0 }
+  private titleBox() {
+    if (this.title.at < 0 || this.time - this.title.at > 0.4) {
+      const r = this.canvas.closest('.rw')?.querySelector('.rw-id')?.getBoundingClientRect(), c = this.canvas.getBoundingClientRect()
+      this.title = { at: this.time, right: r ? r.right - c.left : 0, bottom: r ? r.bottom - c.top : 0 }
+    }
+    return this.title
+  }
+  private pin(el: HTMLElement, p: THREE.Vector3, clear = false) {
     const s = this.project(p)
     // Nudge labels back inside the view while the thing they name is visible.
     let c = this.widths.get(el)
     if (!c || this.time - c.at > 0.4) this.widths.set(el, c = { at: this.time, half: el.offsetWidth / 2 + 6 })
     if (s.x > 0 && s.x < this.size.w && c.half * 2 < this.size.w) s.x = clamp(s.x, c.half, this.size.w - c.half)
+    if (clear) {
+      const t = this.titleBox(), right = t.right + c.half - s.x, down = t.bottom + 34 - s.y
+      if (right > 0 && down > 0) { if (right < down) s.x += right; else s.y += down }
+    }
     el.style.transform = `translate3d(${s.x.toFixed(1)}px,${s.y.toFixed(1)}px,0) translate(-50%,-100%)`
     el.style.visibility = s.ok && s.x > -40 && s.x < this.size.w + 40 && s.y > 0 && s.y < this.size.h + 60 ? 'visible' : 'hidden'
   }
   private updateAnchors() {
     for (const [id, el] of this.anchors) {
       if (id === 'guide') this.pin(el, this.guide.headTop)
-      else if (id === 'dog') this.pin(el, this.dog.headTop)
       else if (id === 'cart') this.pin(el, this.cart.headTop)
-      else if (id === ARM_PLACE) this.pin(el, new THREE.Vector3(BENCH.x, 2.75, BENCH.z - 0.5))
+      else if (id === ARM_PLACE) this.pin(el, new THREE.Vector3(BENCH.x, 2.75, BENCH.z - 0.7))
       else if (id.startsWith('place:')) {
-        const b = this.buildings.find(x => x.id === id.slice(6))
-        if (b) this.pin(el, new THREE.Vector3(b.plot.x, b.top + 0.18, b.plot.z))
+        const b = this.stations.find(x => x.id === id.slice(6))
+        if (b) this.pin(el, new THREE.Vector3(b.plot.x, b.top + 0.18, b.plot.z), true)
       }
     }
   }
@@ -891,12 +937,13 @@ export class World {
     let p = new THREE.Vector3()
     if (what === 'guide') p.set(g.x, heightAt(g.x, g.z) + 1.2, g.z)
     else if (what === 'dog') p.set(d.x, heightAt(d.x, d.z) + 0.45, d.z)
-    else if (what === 'cart') p.set(c.x, 0.45, c.z)
+    else if (what === 'duck') p.set(this.duck.pos.x, 0.5, this.duck.pos.z)
+    else if (what === 'cart') p.set(c.x, 0.9, c.z)
     else if (what.startsWith('block:')) { const b = this.arm.blocks[Number(what.slice(6))]; p.set(BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z) }
-    else if (what.startsWith('bench:')) { const [x, z] = what.slice(6).split(',').map(Number); p.set(BENCH.x + x, BENCH.top + 0.42, BENCH.z + z) }
+    else if (what.startsWith('bench:')) { const [x, z] = what.slice(6).split(',').map(Number); p.set(BENCH.x + x, BENCH.top + 0.2, BENCH.z + z) }
     else if (what.startsWith('crate:')) p.copy(this.crates[Number(what.slice(6))].pos)
     else if (what.startsWith('at:')) { const [x, z] = what.slice(3).split(',').map(Number); p.set(x, heightAt(x, z), z) }
-    else { const b = this.buildings.find(x => x.id === what); if (b) p = new THREE.Vector3(b.plot.x, heightAt(b.plot.x, b.plot.z) + 0.9, b.plot.z) }
+    else { const b = this.stations.find(x => x.id === what); if (b) p = new THREE.Vector3(b.plot.x, heightAt(b.plot.x, b.plot.z) + 1.5, b.plot.z) }
     const s = this.project(p)
     return { x: s.x + r.left, y: s.y + r.top }
   }

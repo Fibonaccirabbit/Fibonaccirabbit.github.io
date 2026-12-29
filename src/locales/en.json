@@ -196,11 +196,11 @@
     "resume": "Experience",
     "blog": "Blog",
     "scroll": "Regular homepage",
-    "loading": "Unpacking the town…",
-    "load": "Load the 3D town",
+    "loading": "Starting the lab…",
+    "load": "Load the 3D lab",
     "still": "Still view. Pick a place to read about it.",
-    "region": "Miniature robot town",
-    "places": "Places in the town",
+    "region": "3D robot lab",
+    "places": "Places in the lab",
     "vision": "Robot vision",
     "visionOff": "Exit vision",
     "space": "Space",
@@ -213,12 +213,11 @@
     "visited": "{{n}} of {{total}} places visited",
     "going": "Walking to {{place}}",
     "showNow": "Show now",
-    "note": "Robots and sensor views are illustrative animation, not model or real-robot output.",
+    "note": "Robots are open-source models by their makers (RP1, Open Duck Mini, Go2, SO-101, Stretch 3), not my designs. Motion and sensor views are illustrative animation.",
     "arm": "Arm bench",
     "armTitle": "Move a block, the arm puts it back",
     "armBody": "Drag any block to another spot on the table. The arm solves its joint angles with inverse kinematics, picks the block up and returns it to the pad of the same colour.",
     "armCount": "Put back so far: {{n}}",
-    "armStill": "In the 3D view you can drag blocks here and a robot arm puts them back.",
     "headCam": "Head camera",
     "layers": {
       "lidar": "LiDAR",
@@ -228,10 +227,11 @@
       "futures": "Imagined futures"
     },
     "det": {
-      "cart": "cart",
+      "cart": "mobile manipulator",
       "dog": "quadruped",
-      "crate": "box",
-      "block": "block"
+      "crate": "tote",
+      "block": "block",
+      "duck": "mini biped"
     },
     "say": {
       "hello": "Hi! Pick a place and I will walk you there.",
@@ -240,16 +240,15 @@
       "onmyway": "Heading there.",
       "arrived": "Made it.",
       "blocked": "I can't find a way through.",
-      "tidy": "Someone left a box out. I'll put it back.",
+      "tidy": "A tote is out of place. Putting it back.",
       "imagining": "Comparing a few possible routes…",
-      "dog": "Beep!",
-      "detour": "Box ahead. Taking another way.",
-      "cart": "Delivery run in progress.",
-      "yield": "Someone's in the way. Going around."
+      "detour": "Box ahead. Replanning.",
+      "cart": "On a delivery run.",
+      "yield": "Path occupied. Going around."
     },
     "blockCart": "Put a box in its way",
-    "tip": "Click a building to send the guide there. Drag blocks and boxes. Drag empty space to turn the view.",
-    "tipTouch": "Tap a building to send the guide there. Drag blocks and boxes.",
+    "tip": "Click a station to send the humanoid there. Drag blocks and totes. Drag empty space to turn the view.",
+    "tipTouch": "Tap a station to send the humanoid there. Drag blocks and totes.",
     "details": "Abstract",
     "openList": {
       "publication": "All papers",

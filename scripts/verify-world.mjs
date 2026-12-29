@@ -1,4 +1,4 @@
-// Plays the 3D town in real Chrome: walking, buildings, arm, cart, robot vision, fallbacks.
+// Plays the 3D lab in real Chrome: walking, stations, arm, delivery robot, robot vision, fallbacks.
 // Scenarios are independent and run side by side; frame rate is measured alone at the end.
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
@@ -28,9 +28,19 @@ async function open(options, { lang = 'en', path = '/?debug3d', ready = true, fr
   return { page, errors, requests, world, at, shot, done: async () => { assert.deepEqual(errors, [], 'no console errors'); await context.close() } }
 }
 const wait = (page, ms) => page.waitForTimeout(ms)
+/** Waits until the camera has stopped, so that screen positions stay valid. */
+async function still(s, what) {
+  for (let i = 0, last = await s.at(what); i < 60; i++) {
+    await wait(s.page, 120)
+    const now = await s.at(what)
+    if (Math.hypot(now.x - last.x, now.y - last.y) < 0.4) return
+    last = now
+  }
+  assert.fail('the camera never settles')
+}
 
 const scenarios = {
-  'guide walks to a clicked building and introduces it': async () => {
+  'guide walks to a clicked station and introduces it': async () => {
     const s = await open(DESKTOP)
     await wait(s.page, 1700)
     await s.shot('01-desktop-overview')
@@ -41,7 +51,7 @@ const scenarios = {
     await s.shot('02-desktop-walking')
     await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
     const end = await s.world('({ ...w.guide.pos })')
-    assert.ok(Math.hypot(end.x - 4.4, end.z + 4.3) < 0.5, 'the guide stands at the door')
+    assert.ok(Math.hypot(end.x - 6.7, end.z + 6.1) < 0.5, 'the guide stands at the station')
     assert.ok(Math.hypot(end.x - start.x, end.z - start.z) > 3)
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('OpenHarmony Medical Delivery Robot'))
     await wait(s.page, 1300)
@@ -55,8 +65,8 @@ const scenarios = {
     await s.page.locator('[data-label=navigation]').click()
     await s.page.waitForSelector('.rw-card[data-place=navigation]', { timeout: 25000 })
     await wait(s.page, 1800)
-    assert.ok(await s.world('w.guide.root.children[0].position.y > 1.6'), 'the guide is on the raised terrace')
-    assert.ok(await s.world('w.dog.root.children[0].position.y > 1.1'), 'the quadruped followed')
+    assert.ok(await s.world('w.guide.model.root.position.y > 2.2'), 'the guide is on the raised terrace')
+    assert.ok(await s.world('w.dog.model.root.position.y > 1.4'), 'the quadruped followed')
     await s.shot('04-desktop-terrace')
     await s.done()
   },
@@ -66,28 +76,40 @@ const scenarios = {
     await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
     await wait(s.page, 1500)
     await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 14000 })
-    const n = await s.world('w.arm.placed'), a = await s.at('block:1'), b = await s.at('bench:0.7,0.05')
+    await still(s, 'bench:0,0')
+    const n = await s.world('w.arm.placed'), a = await s.at('block:1'), b = await s.at('bench:0.42,0.02')
     await s.page.mouse.move(a.x, a.y)
     await s.page.mouse.down()
     await s.page.mouse.move(b.x, b.y, { steps: 10 })
     await s.page.mouse.up()
     await wait(s.page, 450)
-    assert.ok(await s.world('w.arm.blocks[1].pos.x > 0.4'), 'the block was moved by the mouse')
+    assert.ok(await s.world('w.arm.blocks[1].pos.x > 0.2'), 'the block was moved by the mouse')
     await s.page.waitForFunction(() => window.__world.arm.blocks[1].held, null, { polling: 30 })
     await wait(s.page, 700)
     await s.shot('05-desktop-arm-carrying')
     await s.page.waitForFunction(k => window.__world.arm.placed > k, n, { timeout: 12000 })
-    assert.ok(await s.world('Math.hypot(w.arm.blocks[1].pos.x - w.arm.blocks[1].home.x, w.arm.blocks[1].pos.z - w.arm.blocks[1].home.z) < 0.05'), 'the block is home')
+    assert.ok(await s.world('Math.hypot(w.arm.blocks[1].pos.x - w.arm.blocks[1].home.x, w.arm.blocks[1].pos.z - w.arm.blocks[1].home.z) < 0.03'), 'the block is home')
+    await s.done()
+  },
+  'quadruped and small biped react to a click': async () => {
+    const s = await open(DESKTOP)
+    await wait(s.page, 1500)
+    const d = await s.at('dog')
+    await s.page.mouse.click(d.x, d.y)
+    assert.ok(await s.world('w.dog.trick !== null'), 'the quadruped reacts')
+    const u = await s.at('duck')
+    await s.page.mouse.click(u.x, u.y)
+    assert.ok(await s.world('w.duck.excited > 0'), 'the small biped reacts')
     await s.done()
   },
   'cart drives around a box': async () => {
     const s = await open(DESKTOP)
-    await s.page.waitForFunction(() => { const c = window.__world.cart; return c.state === 'drive' && c.cursor && c.cursor.done > 1.2 && c.cursor.total - c.cursor.done > 5.5 }, null, { timeout: 25000, polling: 30 })
+    await s.page.waitForFunction(() => { const c = window.__world.cart; return c.state === 'drive' && c.cursor && c.cursor.done > 1.2 && c.cursor.total - c.cursor.done > 5.5 }, null, { timeout: 40000, polling: 30 })
     const goal = await s.world('w.cart.target'), before = await s.world('w.cart.replans'), p = await s.at('cart')
     await s.page.mouse.click(p.x, p.y)
     await s.page.getByRole('button', { name: 'Put a box in its way' }).click()
     let gap = Infinity, shot = false, stopped = false
-    for (let i = 0; i < 90 && !stopped; i++) {
+    for (let i = 0; i < 190 && !stopped; i++) {
       const v = await s.world('({ gap: Math.min(...w.crates.map(c => Math.hypot(c.pos.x - w.cart.pos.x, c.pos.z - w.cart.pos.z))), docked: w.cart.state === "dock" })')
       gap = Math.min(gap, v.gap)
       if (!shot && i > 6) { shot = true; await s.shot('06-desktop-cart-detour') }
@@ -132,23 +154,45 @@ const scenarios = {
     await s.page.locator('.rw-tools button').nth(2).tap()
     await wait(s.page, 1500)
     // A finger on a block moves the block, not the page.
-    const a = await s.at('block:0'), b = await s.at('bench:-0.5,0.05')
+    await s.page.locator('[data-label=arm-bench]').tap()
+    await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
+    await wait(s.page, 2000)
+    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 14000 })
+    await s.shot('10-mobile-arm')
+    await still(s, 'bench:0,0')
+    const a = await s.at('block:0'), b = await s.at('bench:-0.2,0.0')
     await touch('touchStart', [a.x, a.y])
     for (let i = 1; i <= 8; i++) await touch('touchMove', [a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8])
     await touch('touchEnd')
     await wait(s.page, 300)
-    assert.ok(await s.world('w.arm.blocks[0].pos.z < 0.5'), 'the block follows the finger')
+    assert.ok(await s.world('Math.hypot(w.arm.blocks[0].pos.x - w.arm.blocks[0].home.x, w.arm.blocks[0].pos.z - w.arm.blocks[0].home.z) > 0.08 || w.arm.blocks[0].held'), 'the block follows the finger')
     assert.equal(await s.page.evaluate(() => scrollY), 0)
-    const p = await s.at('devices')
+    await s.page.locator('.rw-card .rw-icon').tap()
+    await s.page.locator('.rw-tools button').nth(2).tap()
+    await still(s, 'devices')
+    // A phone shows part of the hall: every station must come into view by swiping, as a visitor would.
+    let p
+    for (const id of ['papers', 'awards', 'education', 'blog', 'about', 'navigation', 'perception', 'experience', 'devices']) {
+      p = await s.at(id)
+      for (let k = 0; k < 8 && (p.x > 330 || p.x < 60); k++) {
+        const dx = p.x > 330 ? -22 : 22
+        await touch('touchStart', [195, 690])
+        for (let i = 1; i <= 6; i++) await touch('touchMove', [195 + dx * i, 690])
+        await touch('touchEnd')
+        await still(s, id)
+        p = await s.at(id)
+      }
+      assert.ok(p.x >= 60 && p.x <= 330 && p.y > 230 && p.y < 760, `swiping brings ${id} into view (${Math.round(p.x)}, ${Math.round(p.y)})`)
+    }
     await s.page.touchscreen.tap(p.x, p.y)
     await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('药物配送机器人'))
     await wait(s.page, 1300)
-    await s.shot('10-mobile-card')
+    await s.shot('11-mobile-card')
     await s.page.locator('.rw-card .rw-icon').tap()
     await s.page.locator('.rw-eye').tap()
     await wait(s.page, 3200)
-    await s.shot('11-mobile-vision')
+    await s.shot('12-mobile-vision')
     assert.equal(await s.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     await s.done()
   },
@@ -157,7 +201,7 @@ const scenarios = {
     await s.page.waitForSelector('[data-mode=still]')
     await s.page.getByRole('button', { name: 'Perception' }).click()
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('MCGA'))
-    await s.shot('12-still-reduced-motion')
+    await s.shot('13-still-reduced-motion')
     assert.equal(await s.page.locator('canvas').count(), 0)
     assert.equal(s.requests.some(u => /WorldStage|three/.test(u)), false, 'no 3D code is fetched')
     await s.done()
@@ -166,29 +210,29 @@ const scenarios = {
     const plain = await chromium.launch({ channel: 'chrome', headless: true, args: ['--disable-gpu', '--disable-software-rasterizer', '--disable-3d-apis'] })
     const s = await open(PHONE, { ready: false, from: plain })
     await s.page.waitForSelector('[data-mode=still]')
-    await s.shot('13-still-no-webgl-mobile')
+    await s.shot('14-still-no-webgl-mobile')
     await s.done()
     await plain.close()
   },
-  'content: MAPF-World stays in the list but not in the town; languages switch': async () => {
+  'content: MAPF-World stays in the list but not in the lab; languages switch': async () => {
     const s = await open(DESKTOP)
     for (const id of ['papers', 'about', 'blog']) {
       await s.page.locator(`[data-label=${id}]`).click({ force: true }) // labels glide with the camera
       await s.page.getByRole('button', { name: 'Show now' }).click()
       const text = await s.page.locator('.rw-card').innerText()
       assert.equal(/MAPF/i.test(text), false, `${id} must not mention MAPF-World`)
-      if (id === 'papers') assert.ok(text.includes('EnvPilot'), 'unassigned papers land on the notice board')
+      if (id === 'papers') assert.ok(text.includes('EnvPilot'), 'unassigned papers land on the poster wall')
     }
     await s.page.getByRole('button', { name: 'Switch language' }).click()
     assert.ok((await s.page.locator('.rw-card h2').innerText()).includes('博客'))
     assert.ok((await s.page.locator('.rw-name').innerText()).includes('杨湛江'))
     await wait(s.page, 900)
-    await s.shot('14-desktop-zh')
+    await s.shot('15-desktop-zh')
     await s.page.keyboard.press('Escape')
     await s.page.locator('.rw-scroll').click()
     await wait(s.page, 1200)
-    assert.equal(await s.world('w.stats().running'), false, 'rendering pauses once the town is off screen')
-    await s.shot('15-regular-homepage-below')
+    assert.equal(await s.world('w.stats().running'), false, 'rendering pauses once the lab is off screen')
+    await s.shot('16-regular-homepage-below')
     await s.page.evaluate(() => scrollTo(0, 0))
     await wait(s.page, 700)
     assert.equal(await s.world('w.stats().running'), true, 'and resumes when it is back')

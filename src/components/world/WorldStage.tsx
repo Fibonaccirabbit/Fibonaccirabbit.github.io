@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FaCompress, FaExpand, FaMinus, FaPlus, FaRegEye, FaRegMap, FaTimes } from 'react-icons/fa'
-import type { WorldPlace } from '@/data/world'
+import { placeSheets, type WorldPlace } from '@/data/world'
 import { ARM_PLACE, World, type Speaker, type WorldEvent } from '@/world/engine'
-import { STYLES, type BuildingStyle } from '@/world/buildings'
+import { STYLES, type StationStyle } from '@/world/stations'
 import { LAYERS, type Layer } from '@/world/vision'
 import PlaceCard from './PlaceCard'
 
 interface Props {
   places: WorldPlace[]
+  owner: string
   root: RefObject<HTMLElement>
   vision: boolean
   setVision: (f: (v: boolean) => boolean) => void
@@ -20,10 +21,10 @@ interface Props {
 }
 declare global { interface Window { __world?: World } }
 
-const SPEAKERS: Speaker[] = ['guide', 'dog', 'cart']
+const SPEAKERS: Speaker[] = ['guide', 'cart']
 type Bubble = { key: string; place?: string } | null
 
-export default function WorldStage({ places, root, vision, setVision, expanded, setExpanded, onReady, onClose, onFail }: Props) {
+export default function WorldStage({ places, owner, root, vision, setVision, expanded, setExpanded, onReady, onClose, onFail }: Props) {
   const { t } = useTranslation()
   const host = useRef<HTMLDivElement>(null)
   const engine = useRef<World | null>(null)
@@ -32,7 +33,7 @@ export default function WorldStage({ places, root, vision, setVision, expanded, 
   const [going, setGoing] = useState<string | null>(null)
   const [hover, setHover] = useState<string | null>(null)
   const [visited, setVisited] = useState<Set<string>>(new Set())
-  const [bubbles, setBubbles] = useState<Record<Speaker, Bubble>>({ guide: null, dog: null, cart: null })
+  const [bubbles, setBubbles] = useState<Record<Speaker, Bubble>>({ guide: null, cart: null })
   const [placed, setPlaced] = useState(0)
   const [layers, setLayers] = useState<Record<Layer, boolean>>(() => Object.fromEntries(LAYERS.map(l => [l, true])) as Record<Layer, boolean>)
   const [tip, setTip] = useState(true)
@@ -42,7 +43,7 @@ export default function WorldStage({ places, root, vision, setVision, expanded, 
   callbacks.current = { onReady, onClose, onFail }
   const touch = useMemo(() => matchMedia('(pointer: coarse)').matches, [])
   // The scene is built once per visit; a language switch only changes the text around it.
-  const scene = useRef(places.filter(p => p.style in STYLES).map(({ id, style, color, plot }) => ({ id, style: style as BuildingStyle, color, plot })))
+  const scene = useRef(places.filter(p => p.style in STYLES).map(p => ({ id: p.id, style: p.style as StationStyle, color: p.color, plot: p.plot, sheets: placeSheets(p, owner, places) })))
 
   const speak = useCallback((who: Speaker, b: Bubble, ms = 5200) => {
     clearTimeout(timers.current[who])
@@ -52,13 +53,13 @@ export default function WorldStage({ places, root, vision, setVision, expanded, 
 
   useEffect(() => {
     if (!host.current) return
-    let world: World
+    let world: World | null = null
     let alive = true
     const onEvent = (e: WorldEvent) => {
       if (!alive) return
       if (e.type === 'ready') { setReady(true); callbacks.current.onReady() }
       if (e.type === 'lost') callbacks.current.onFail()
-      if (e.type === 'say') speak(e.who, e.key ? { key: e.key, place: e.place } : null, e.who === 'dog' ? 1600 : 5200)
+      if (e.type === 'say') speak(e.who, e.key ? { key: e.key, place: e.place } : null)
       if (e.type === 'going') { setGoing(e.place); setTip(false) }
       if (e.type === 'arrive') { setGoing(null); setOpen(e.place); setVisited(v => new Set(v).add(e.place)) }
       if (e.type === 'close') callbacks.current.onClose(e.on)
@@ -67,28 +68,32 @@ export default function WorldStage({ places, root, vision, setVision, expanded, 
       if (e.type === 'tap' && e.what === 'cart') speak('cart', { key: 'cart' }, 7000)
     }
     const forced = new URLSearchParams(location.search).get('tier')
-    try { world = new World(host.current, scene.current, onEvent, forced === null ? undefined : Number(forced)) } catch (error) {
-      console.warn('3D scene unavailable', error)
-      callbacks.current.onFail()
-      return
-    }
-    engine.current = world
-    if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug3d')) window.__world = world
-
     // Render only while the hero is on screen and the tab is visible.
     let onScreen = true, warm = false
-    const sync = () => { if (warm && onScreen && !document.hidden) world.start(); else world.stop() }
+    const sync = () => { if (!world) return; if (warm && onScreen && !document.hidden) world.start(); else world.stop() }
     const io = new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; sync() }, { threshold: 0.02, rootMargin: '-80px 0px 0px 0px' })
     io.observe(host.current)
     document.addEventListener('visibilitychange', sync)
-    void world.warmUp().then(() => { if (alive) { warm = true; sync() } })
+    void (async () => {
+      try {
+        const w = await World.create(host.current!, scene.current, onEvent, forced === null ? undefined : Number(forced))
+        if (!alive) { w.dispose(); return }
+        engine.current = world = w
+        if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug3d')) window.__world = w
+        await w.warmUp()
+        if (alive) { warm = true; sync() }
+      } catch (error) {
+        console.warn('3D scene unavailable', error)
+        if (alive) callbacks.current.onFail()
+      }
+    })()
     const running = timers.current
     return () => {
       alive = false
       io.disconnect()
       document.removeEventListener('visibilitychange', sync)
       Object.values(running).forEach(clearTimeout)
-      world.dispose()
+      world?.dispose()
       engine.current = null
       delete window.__world
     }
@@ -96,7 +101,7 @@ export default function WorldStage({ places, root, vision, setVision, expanded, 
 
   useEffect(() => { engine.current?.setVision(vision) }, [vision])
   useEffect(() => { if (engine.current) engine.current.layers = layers }, [layers])
-  useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), crate: t('world.det.crate'), block: t('world.det.block') } }, [t, ready])
+  useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), duck: t('world.det.duck'), crate: t('world.det.crate'), block: t('world.det.block') } }, [t, ready])
   useEffect(() => {
     engine.current?.setExpanded(expanded)
     document.documentElement.style.overflow = expanded ? 'hidden' : ''

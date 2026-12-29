@@ -1,15 +1,12 @@
-// Shared look of the miniature town: palette, "clay / painted wood" materials and
+// Shared look of the lab: palette, painted metal / plastic materials and
 // a small kit that merges many primitives into a few vertex-coloured meshes.
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 
 export const C = {
-  table: '#c9d3d4', wood: '#dcbf94', woodDark: '#b98f5f', ply: '#edd9b6', cork: '#d8b98c', corkDark: '#c5a274',
-  grass: '#abc49a', grassDark: '#9dba8b', path: '#efe5d2', road: '#8d98a0', roadLine: '#f6f1e4', plaza: '#f0e8da',
-  water: '#8fc3cf', leaf: '#7fa878', leafLight: '#a5c48b', leafWarm: '#e0b45c', trunk: '#a87f55',
-  shell: '#f7f6f1', joint: '#3b4450', dark: '#252c36', accent: '#f0743e', coral: '#e2805f', mustard: '#e8b64c',
-  teal: '#4a9a98', blue: '#4a74a8', plum: '#8b6a94', paper: '#fbf8f0', glass: '#a9cbd6', steel: '#b9c1c6', red: '#d6584c',
+  wall: '#7d868e', wallDark: '#434a52', panel: '#5a626a', alu: '#a9b0b6', steel: '#8d959b', dark: '#1d2125', rubber: '#26292c', mat: '#2d3236', benchTop: '#50565c',
+  white: '#dfe2e4', wood: '#9c7d58', tote: '#4b5a68', totedark: '#36424e', safety: '#d9a41c', red: '#a63a2b', blue: '#2f5f9e', cyan: '#7de0d2', glass: '#9fb6c2', amber: '#ffb27a',
 } as const
 
 export type Finish = 'matte' | 'gloss' | 'metal' | 'glow'
@@ -54,7 +51,7 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
           float lum = dot(gl_FragColor.rgb, vec3(.3,.6,.1));
           vec3 seen = vec3(.006,.012,.021) + min(lum, 1.1)*vec3(.014,.026,.038);
           vec2 gl = smoothstep(vec2(.475), vec2(.5), abs(fract(vWPos.xz)-.5));
-          seen += vec3(.010,.034,.042) * max(gl.x, gl.y) * step(vWPos.y, 1.08);
+          seen += vec3(.010,.034,.042) * max(gl.x, gl.y) * step(vWPos.y, 1.03);
           gl_FragColor.rgb = mix(gl_FragColor.rgb, seen, inside) + ring*vec3(.05,.75,.8);
         }`)
   }
@@ -63,9 +60,9 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
 }
 
 export const materials: Record<Finish, THREE.MeshStandardMaterial> = {
-  matte: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 })),
-  gloss: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, metalness: 0.05 }), 0.2),
-  metal: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.55 }), 0.4),
+  matte: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }), 0.25),
+  gloss: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.14, metalness: 0.05 }), 0),
+  metal: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.75 }), 0.2),
   glow: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: '#ffffff', emissiveIntensity: 0.0 }),
 }
 // Glow parts emit their own vertex colour.
@@ -79,38 +76,12 @@ export const box = (w: number, h: number, d: number, r = 0.04, seg = 2) =>
   new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2.01, h / 2.01, d / 2.01))
 export const cyl = (rt: number, rb: number, h: number, seg = 20) => new THREE.CylinderGeometry(rt, rb, h, seg)
 export const ball = (r: number, seg = 18) => new THREE.SphereGeometry(r, seg, Math.ceil(seg * 0.7))
-export const cone = (r: number, h: number, seg = 18) => new THREE.ConeGeometry(r, h, seg)
-export const capsule = (r: number, len: number, seg = 14) => new THREE.CapsuleGeometry(r, len, 5, seg)
 export const torus = (r: number, t: number, arc = Math.PI * 2, seg = 28) => new THREE.TorusGeometry(r, t, 8, seg, arc)
 /** Cylinder with a softened rim. */
 export const puck = (r: number, h: number, bevel = 0.03, seg = 28) => new THREE.LatheGeometry([
   new THREE.Vector2(0, -h / 2), new THREE.Vector2(r - bevel, -h / 2), new THREE.Vector2(r - bevel * 0.3, -h / 2 + bevel * 0.3), new THREE.Vector2(r, -h / 2 + bevel),
   new THREE.Vector2(r, h / 2 - bevel), new THREE.Vector2(r - bevel * 0.3, h / 2 - bevel * 0.3), new THREE.Vector2(r - bevel, h / 2), new THREE.Vector2(0, h / 2),
 ], seg)
-/** Flat sheet cut from a 2D outline in the xz plane; its top sits at y = h. */
-export function sheet(shape: THREE.Shape, h: number, bevel = 0.02) {
-  const g = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.001, h - bevel), bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 2, bevelOffset: -bevel, curveSegments: 20 })
-  g.rotateX(-Math.PI / 2)
-  return g
-}
-/** Triangular prism: gable roof, ridge along x. */
-export function gable(w: number, h: number, d: number) {
-  const s = new THREE.Shape([new THREE.Vector2(-d / 2, 0), new THREE.Vector2(d / 2, 0), new THREE.Vector2(0, h)])
-  const g = new THREE.ExtrudeGeometry(s, { depth: w - 0.06, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 })
-  g.translate(0, 0, -(w - 0.06) / 2)
-  g.rotateY(Math.PI / 2)
-  return g
-}
-export function roundRect(w: number, d: number, r: number, cx = 0, cz = 0) {
-  // Shapes are drawn in (x, -z) because sheet() rotates them flat.
-  const s = new THREE.Shape(), x = cx - w / 2, y = -cz - d / 2
-  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.absarc(x + w - r, y + r, r, -Math.PI / 2, 0, false)
-  s.lineTo(x + w, y + d - r); s.absarc(x + w - r, y + d - r, r, 0, Math.PI / 2, false)
-  s.lineTo(x + r, y + d); s.absarc(x + r, y + d - r, r, Math.PI / 2, Math.PI, false)
-  s.lineTo(x, y + r); s.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false)
-  return s
-}
-
 interface Place { p?: Vec3; r?: Vec3; s?: number | Vec3 }
 
 export class Kit {
@@ -164,25 +135,4 @@ export const dist2 = (a: P2, b: P2) => Math.hypot(a.x - b.x, a.z - b.z)
 export const angleDiff = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from))
 export function rng(seed: number) {
   return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296 }
-}
-
-/** Middle joint of a two-bone chain. `out` receives the joint, `end` is clamped to reach. */
-const _d = new THREE.Vector3(), _p = new THREE.Vector3()
-export function solveTwoBone(root: THREE.Vector3, end: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, out: THREE.Vector3) {
-  _d.subVectors(end, root)
-  const len = clamp(_d.length(), Math.abs(l1 - l2) + 0.001, l1 + l2 - 0.001)
-  _d.normalize()
-  end.copy(root).addScaledVector(_d, len)
-  _p.copy(pole).addScaledVector(_d, -pole.dot(_d)).normalize()
-  const a = (l1 * l1 - l2 * l2 + len * len) / (2 * len), h = Math.sqrt(Math.max(0, l1 * l1 - a * a))
-  return out.copy(root).addScaledVector(_d, a).addScaledVector(_p, h)
-}
-/** Pose an object at `a` so that its -Y axis points to `b` and +Z leans towards `front`. */
-const _x = new THREE.Vector3(), _y = new THREE.Vector3(), _z = new THREE.Vector3(), _m = new THREE.Matrix4()
-export function aimBone(o: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, front: THREE.Vector3) {
-  _y.subVectors(a, b).normalize()
-  _x.crossVectors(_y, front).normalize()
-  _z.crossVectors(_x, _y)
-  o.position.copy(a)
-  o.quaternion.setFromRotationMatrix(_m.makeBasis(_x, _y, _z))
 }

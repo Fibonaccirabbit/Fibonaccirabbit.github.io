@@ -27,13 +27,13 @@ export class Rig {
   fitDistance() {
     const tan = Math.tan(THREE.MathUtils.degToRad(FOV / 2)), a = this.w / this.h
     if (this.portrait) return 8.6 / (tan * a)
-    return Math.max(15.7 / (tan * a), 10.1 / tan)
+    return Math.max(15.1 / (tan * a), 9.6 / tan)
   }
   overview(jump = false) {
     this.mode = 'overview'
-    this.goal.az = 0.6; this.goal.el = this.portrait ? 0.78 : 0.66
+    this.goal.az = this.portrait ? 0.6 : 0.47; this.goal.el = this.portrait ? 0.74 : 0.56
     this.goal.dist = this.fitDistance()
-    this.goal.target.set(this.portrait ? 1.6 : 0.2, 0, this.portrait ? 0.9 : 0.2)
+    this.goal.target.set(this.portrait ? 1.6 : 0.7, 0, this.portrait ? 0.9 : 0.2)
     this.goal.ox = this.portrait ? 0 : Math.min(70, this.w * 0.045)
     this.goal.oy = this.portrait ? this.h * 0.135 : this.h * 0.05
     if (jump) { this.az = this.goal.az; this.el = this.goal.el; this.dist = this.goal.dist; this.target.copy(this.goal.target); this.ox = this.goal.ox; this.oy = this.goal.oy }
@@ -57,8 +57,13 @@ export class Rig {
     this.goal.oy = this.portrait ? this.h * 0.06 : 0
   }
   rotate(dx: number, dy: number) {
-    this.goal.az -= dx * 0.0052
-    this.goal.el = clamp(this.goal.el + dy * 0.004, 0.24, 1.35)
+    // Stay on the open side of the hall, in front of both walls.
+    this.goal.az = clamp(this.goal.az - dx * 0.0052, -0.3, 1.8)
+    this.goal.el = clamp(this.goal.el + dy * 0.004, 0.1, 1.35)
+    if (this.mode !== 'focus') this.mode = 'free'
+  }
+  turn(angle: number) {
+    this.goal.az = clamp(this.goal.az + angle, -0.3, 1.8)
     if (this.mode !== 'focus') this.mode = 'free'
   }
   pan(dx: number, dy: number) {
@@ -69,7 +74,7 @@ export class Rig {
     if (this.mode !== 'focus') this.mode = 'free'
   }
   zoom(factor: number) {
-    this.goal.dist = clamp(this.goal.dist * factor, 9, this.fitDistance() * 1.25)
+    this.goal.dist = clamp(this.goal.dist * factor, 4.5, this.fitDistance() * 1.25)
     if (this.mode === 'overview' || this.mode === 'follow') this.mode = 'free'
   }
   /** World units covered by one CSS pixel at the target. */
@@ -84,7 +89,7 @@ export class Rig {
     const drift = this.mode === 'overview' ? Math.sin(this.t * 0.16) * 0.035 : 0, a = this.az + drift, c = Math.cos(this.el)
     this.camera.position.set(this.target.x + Math.sin(a) * c * this.dist, this.target.y + Math.sin(this.el) * this.dist, this.target.z + Math.cos(a) * c * this.dist)
     this.camera.lookAt(this.target)
-    this.camera.near = Math.max(1, this.dist - 34)
+    this.camera.near = Math.max(0.6, this.dist - 34)
     this.camera.far = this.dist + 130
     this.camera.setViewOffset(this.w, this.h, -this.ox, -this.oy, this.w, this.h)
     this.camera.updateMatrixWorld()

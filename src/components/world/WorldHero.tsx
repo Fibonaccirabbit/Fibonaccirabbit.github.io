@@ -79,7 +79,7 @@ export default function WorldHero() {
       {mode === '3d' && (
         <Guard onError={fail}>
           <Suspense fallback={null}>
-            <WorldStage places={world.places} root={root} vision={vision} setVision={setVision} expanded={expanded} setExpanded={setExpanded} onReady={() => setReady(true)} onClose={setNear} onFail={fail} />
+            <WorldStage places={world.places} owner={siteOwner.name.display} root={root} vision={vision} setVision={setVision} expanded={expanded} setExpanded={setExpanded} onReady={() => setReady(true)} onClose={setNear} onFail={fail} />
           </Suspense>
         </Guard>
       )}
