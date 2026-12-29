@@ -16,7 +16,7 @@
 
 五台机器人是开源模型，来源、版本、许可和改动见 `public/media/world/robots/SOURCES.md`。实验室里的其他东西由代码生成，没有外部贴图或声音。读数用的点阵字体 Doto 按 OFL 1.1 使用，许可证在 `src/assets/fonts/`。
 
-- **RP1 的许可还没确认**，`rp1.glb` 和 `rp1.json` 被 `.gitignore` 排除，只在本机。没有这两个文件时首页会退回静态版。确认许可后再提交。
+- **RP1 的许可还没确认**，`rp1.*`（含轻量版）被 `.gitignore` 排除，只在本机。没有这些文件时首页会退回静态版。确认许可后再提交。
 - 重新转换模型：`python scripts/robots/convert.py <robot.xml> <输出路径> --faces N`，需要 `mujoco`、`trimesh`、`pymeshlab`。
 - 所有机器人按真实尺寸同比例显示，只有 SO-101 放大约 1.6 倍，方便拖方块。
 
@@ -41,3 +41,10 @@
     SITE_URL=http://127.0.0.1:4173 SHOTS=/某个目录 npm run test:world
 
 需要本机装有 Chrome。网址后加 `?debug3d` 会暴露 `window.__world`，加 `?tier=0|1|2` 可固定画质。
+
+## 性能
+
+- **两级模型**：先加载 `robots/<名字>.lite.glb`，某台机器人在屏幕上高过约 210 像素时才下载精细版 `<名字>.glb`。重新转换模型后要再跑一次 `scripts/robots/lite.sh`。
+- **机器人视角**：波纹铺满后换成不算光照的材质（`kit.ts` 的 `flatTwin`），影子暂停；头部小窗每 3 帧刷新一次。
+- **夜间射灯**：白天完全移出场景。灯只要在场景里，亮不亮开销都一样。
+- **清晰度**：`engine.ts` 的 `TIERS` 按总像素封顶。持续掉帧时先分两步降清晰度，再降一档画质；流畅 12 秒后逐步恢复，恢复后又变卡就不再升。

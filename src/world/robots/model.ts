@@ -14,6 +14,8 @@ export const M = 1.9
 /** Robot axes -> three axes: forward x -> +z, left y -> +x, up z -> +y. */
 export const TO_THREE = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)))
 
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+
 export class RobotModel {
   root = new THREE.Group()
   /** Children of this group live in the robot's own base frame. */
@@ -21,16 +23,66 @@ export class RobotModel {
   joints = new Map<string, Joint>()
   links = new Map<string, THREE.Object3D>()
 
+  private painted = new Map<string, THREE.Material>()
+  private lite: THREE.Object3D[] = []
+  private fine: THREE.Object3D[] | null = null
+  private url = ''
+  private asked = false
+
+  /** Loads the light version; the fine one follows when the robot gets large on screen. */
   static async load(url: string, paint: (name: string) => THREE.Material) {
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-    const [gltf, infos] = await Promise.all([loader.loadAsync(`${url}.glb`), fetch(`${url}.json`).then(r => r.json() as Promise<JointInfo[]>)])
-    return new RobotModel(gltf.scene, infos, paint)
+    const [gltf, infos] = await Promise.all([loader.loadAsync(`${url}.lite.glb`), fetch(`${url}.json`).then(r => r.json() as Promise<JointInfo[]>)])
+    const m = new RobotModel(gltf.scene, infos, paint)
+    m.url = url
+    m.lite = m.shapes(m.base)
+    return m
+  }
+  /** Top nodes that carry the meshes of each link, without the links themselves. */
+  private shapes(root: THREE.Object3D) {
+    const out = new Set<THREE.Object3D>()
+    root.traverse(o => {
+      if (!(o instanceof THREE.Mesh)) return
+      let n: THREE.Object3D = o
+      while (n.parent && n.parent !== root && !this.isLink(n.parent)) n = n.parent
+      out.add(n)
+    })
+    return [...out]
+  }
+  private isLink(o: THREE.Object3D) { return Boolean(o.name) && !/^mesh_/.test(o.name) }
+  /** `size` is the height of the robot on screen, in CSS pixels. */
+  level(size: number) {
+    if (!this.url) return
+    if (size > 210 && !this.asked) { this.asked = true; void this.loadFine() }
+    if (!this.fine) return
+    const fine = size > (this.fine[0].visible ? 180 : 210)
+    if (fine === this.fine[0].visible) return
+    for (const o of this.fine) o.visible = fine
+    for (const o of this.lite) o.visible = !fine
+  }
+  private async loadFine() {
+    // Without it the light version simply stays.
+    const gltf = await loader.loadAsync(`${this.url}.glb`).catch(() => null)
+    if (!gltf) return
+    const list = this.shapes(gltf.scene)
+    for (const o of list) {
+      const link = this.links.get(o.parent!.name)
+      o.traverse(m => { if (m instanceof THREE.Mesh) this.dress(m) })
+      o.visible = false
+      link?.add(o)
+    }
+    this.fine = list
+    this.onFine?.()
+  }
+  onFine: (() => void) | null = null
+  private dress(o: THREE.Mesh) {
+    o.material = this.painted.get((o.material as THREE.Material).name) ?? this.painted.values().next().value!
+    o.castShadow = o.receiveShadow = true
   }
   constructor(scene: THREE.Object3D, private infos: JointInfo[], paint: (name: string) => THREE.Material, ghost = false) {
+    const painted = this.painted
     this.base.quaternion.copy(TO_THREE)
     this.root.add(this.base)
     this.base.add(...scene.children)
-    const painted = new Map<string, THREE.Material>()
     this.base.traverse(o => {
       if (o.name) this.links.set(o.name, o)
       if (!(o instanceof THREE.Mesh)) return

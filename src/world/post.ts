@@ -22,7 +22,7 @@ export class Post {
     uDir: { value: new THREE.Vector2() }, tAo: { value: null as THREE.Texture | null }, tColor: { value: null as THREE.Texture | null }, uAo: { value: 1 }, uRadius: { value: 0.75 },
   }
 
-  constructor() {
+  constructor(private occlusion = true) {
     this.scene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })
     this.scene.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType)
     const make = (fragmentShader: string, extra: THREE.ShaderMaterialParameters = {}) => new FullScreenQuad(new THREE.ShaderMaterial({ uniforms: this.u, vertexShader, fragmentShader, depthTest: false, depthWrite: false, toneMapped: false, ...extra }))
@@ -69,7 +69,8 @@ export class Post {
     u.tDepth.value = this.scene.depthTexture
     u.uProj.value.copy(camera.projectionMatrix)
     u.uInv.value.copy(camera.projectionMatrixInverse)
-    if (this.amount > 0.01) {
+    const ao = this.occlusion && this.amount > 0.01
+    if (ao) {
       r.setRenderTarget(this.ao); this.aoQuad.render(r)
       u.tAo.value = this.ao.texture; u.uDir.value.set(u.uPx.value.x, 0)
       r.setRenderTarget(this.aoBlur); this.blurQuad.render(r)
@@ -78,7 +79,7 @@ export class Post {
     }
     u.tAo.value = this.ao.texture
     u.tColor.value = this.scene.texture
-    u.uAo.value = this.amount
+    u.uAo.value = ao ? this.amount : 0
     r.setRenderTarget(null)
     this.outQuad.render(r)
     r.shadowMap.autoUpdate = auto
@@ -88,4 +89,28 @@ export class Post {
     for (const t of [this.scene, this.ao, this.aoBlur]) t.dispose()
     for (const q of [this.aoQuad, this.blurQuad, this.outQuad]) { (q.material as THREE.Material).dispose(); q.dispose() }
   }
+}
+
+/** A small picture-in-picture view that is refreshed only now and then. */
+export class Inset {
+  private target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 })
+  private quad = new FullScreenQuad(new THREE.ShaderMaterial({
+    uniforms: { t: { value: this.target.texture } }, vertexShader, depthTest: false, depthWrite: false,
+    fragmentShader: `uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(t, vUv).rgb, 1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+  }))
+  private age = 99
+  /** True when the picture is due for a new frame. */
+  due(every: number) { return ++this.age >= every }
+  capture(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, w: number, h: number) {
+    this.age = 0
+    this.target.setSize(Math.round(w), Math.round(h))
+    r.setRenderTarget(this.target)
+    r.render(scene, camera)
+    r.setRenderTarget(null)
+  }
+  draw(r: THREE.WebGLRenderer) { this.quad.render(r) }
+  dispose() { this.target.dispose(); (this.quad.material as THREE.Material).dispose(); this.quad.dispose() }
 }

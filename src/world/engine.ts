@@ -1,11 +1,11 @@
 // Runs the robot lab. No React and no site content in here: the page passes in
 // place ids and listens to events.
 import * as THREE from 'three'
-import { angleDiff, clamp, damp, dist2, lerp, Kit, materials, SIGNAL, visionUniforms, type P2 } from './kit'
+import { angleDiff, clamp, damp, dist2, dropTwins, flatTwin, lerp, Kit, materials, SIGNAL, visionUniforms, type P2 } from './kit'
 import { BOARD, heightAt, NavGrid, PathCursor, pathLength, type PlanOptions, type Solid } from './nav'
 import { ArmBench, BENCH, type Block } from './arm'
 import { Ball, BALL_R, GOAL, inGoal, speedFor } from './ball'
-import { Post } from './post'
+import { Inset, Post } from './post'
 import { Rig } from './rig'
 import { STYLES } from './stations'
 import type { Sheet } from './sheets'
@@ -42,12 +42,16 @@ const CRATE = 0.56, CRATE_R = 0.4
 const CRATE_HOMES: P2[] = [{ x: 4.6, z: 0.75 }, { x: 5.35, z: 0.95 }, { x: 4.95, z: 1.6 }]
 
 const TIERS = [
-  { dpr: 1.2, shadow: 1024, post: false, strobes: 1, edges: false },
-  { dpr: 1.6, shadow: 2048, post: false, strobes: 2, edges: true },
-  { dpr: 2, shadow: 2048, post: true, strobes: 4, edges: true },
+  { dpr: 1.2, pixels: 1.1e6, shadow: 1024, occlusion: false, strobes: 1, edges: false },
+  { dpr: 1.6, pixels: 2.2e6, shadow: 2048, occlusion: false, strobes: 2, edges: true },
+  { dpr: 2, pixels: 3.4e6, shadow: 2048, occlusion: true, strobes: 4, edges: true },
 ]
+/** Resolution goes down in these steps before a whole quality tier is given up. */
+const SCALES = [1, 0.86, 0.74]
+/** Screens faster than about 105 Hz draw every other refresh. */
+const MIN_FRAME = 9.5
 
-const NOWHERE = new THREE.Vector3()
+const NOWHERE = new THREE.Vector3(), _p = new THREE.Vector3()
 const NIGHT = new THREE.Color('#08090a')
 
 export class World {
@@ -70,6 +74,10 @@ export class World {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private post: Post | null = null
+  private inset = new Inset()
+  private scale = 0
+  /** Unlit materials are in place: robot vision covers everything. */
+  private flat = false
   private sun = new THREE.DirectionalLight('#fff3df', 2.75)
   private rim = new THREE.DirectionalLight('#a9c8ff', 0.7)
   private lamps: THREE.SpotLight[] = []
@@ -113,6 +121,10 @@ export class World {
   private cpu: number[] = []
   private slow = 0
   private grace = 2.5
+  private smooth = 0
+  private rose = false
+  private mayRise = true
+  private topTier: number
   private expanded = false
   private cleanup: (() => void)[] = []
   private env: THREE.Texture
@@ -130,14 +142,17 @@ export class World {
     this.duck = new Duck(robots.duck)
     this.cart = new Stretch(robots.stretch)
     this.arm = new ArmBench(robots.so101)
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    const small = matchMedia('(pointer: coarse)').matches || container.clientWidth < 760
+    // Desktops draw into an antialiased target of their own; doing it again on the canvas would be wasted.
+    this.offscreen = (tier ?? (small ? 1 : 2)) === 2
+    this.renderer = new THREE.WebGLRenderer({ antialias: !this.offscreen, powerPreference: 'high-performance' })
     this.canvas = this.renderer.domElement
     const gl = this.renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
     const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : ''
-    const small = matchMedia('(pointer: coarse)').matches || container.clientWidth < 760
     this.forcedTier = tier !== undefined
     this.tier = tier ?? (/swiftshader|llvmpipe|software/i.test(gpu) ? 0 : small ? 1 : 2)
     this.gpu = gpu
+    this.topTier = this.tier
     Object.assign(this.canvas.style, { display: 'block', width: '100%', height: '100%', touchAction: 'pan-y', outline: 'none' })
     this.canvas.setAttribute('aria-hidden', 'true')
     container.appendChild(this.canvas)
@@ -161,6 +176,7 @@ export class World {
       const l = new THREE.SpotLight('#ffdcae', 0, 16, angle, 0.85, 1.6)
       l.position.set(x, 9, z + 1.2)
       l.target.position.set(x, y, z)
+      l.visible = false
       this.lamps.push(l)
       this.scene.add(l, l.target)
     }
@@ -176,7 +192,7 @@ export class World {
     this.scene.add(root)
     const lab = buildLab(root, places)
     this.solids = lab.solids
-    this.setSheets = lab.setSheets
+    this.setSheets = places => { lab.setSheets(places); if (this.flat) this.setFlat(true) }
     this.dusk = lab.dusk
     this.sky = lab.sky
     this.stations = lab.stations
@@ -209,6 +225,7 @@ export class World {
     this.arm.onPlaced = () => this.emit({ type: 'placed', count: this.arm.placed })
     this.cart.onReplan = why => { this.say('cart', why === 'box' ? 'detour' : 'yield'); this.planFlash = 3.5 }
     this.script = this.autonomous(true)
+    for (const m of [this.guide.model, this.dog.model, this.duck.model, this.cart.model, this.arm.model]) m.onFine = () => { if (this.flat) this.setFlat(true) }
     this.applyTier()
     this.listen()
     this.resize()
@@ -222,26 +239,74 @@ export class World {
   private towerAt = -1
   private near = false
 
+  private offscreen: boolean
+
   // ── Quality ──
+  /** Once robot vision covers everything, swap to unlit materials and let the shadows rest. */
+  private setFlat(on: boolean) {
+    this.flat = on
+    this.renderer.shadowMap.autoUpdate = !on
+    this.scene.traverse(o => {
+      if (!(o instanceof THREE.Mesh)) return
+      const lit = (o.userData.lit ?? o.material) as THREE.Material, twin = Array.isArray(lit) ? null : flatTwin(lit)
+      if (!twin) return
+      if (on) { o.userData.lit = lit; o.material = twin } else if (o.userData.lit) { o.material = lit; delete o.userData.lit }
+    })
+  }
+  /** Compile what the first look at robot vision or at the evening needs, without stopping the scene. */
+  private async prepare() {
+    const r = this.renderer, cam = this.rig.camera, lamps = this.lamps, was = lamps[0].visible
+    this.setFlat(true)
+    const a = r.compileAsync(this.scene, cam)
+    this.setFlat(this.visionT >= 1)
+    await a.catch(() => undefined)
+    lamps.forEach(l => { l.visible = !was })
+    const b = r.compileAsync(this.scene, cam)
+    lamps.forEach(l => { l.visible = was })
+    await b.catch(() => undefined)
+  }
+  /** Fine meshes for robots that are large on screen, light ones for the rest. */
+  private updateDetail() {
+    const cam = this.rig.camera, k = this.size.h / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2)))
+    for (const [m, tall] of [[this.guide.model, 2.1], [this.dog.model, 1.1], [this.duck.model, 0.9], [this.cart.model, 2.7], [this.arm.model, 0.8]] as const) {
+      m.level(tall * k / m.root.getWorldPosition(_p).distanceTo(cam.position))
+    }
+  }
   private applyTier() {
     const t = TIERS[this.tier]
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, t.dpr))
     if (this.sun.shadow.mapSize.x !== t.shadow) { this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; this.sun.shadow.mapSize.set(t.shadow, t.shadow) }
     this.post?.dispose()
-    this.post = t.post ? new Post() : null
+    this.post = this.offscreen ? new Post(t.occlusion) : null
     this.resize()
   }
   private adapt(ms: number) {
     this.frames.push(ms)
     if (this.frames.length > 240) this.frames.shift()
     if (this.grace > 0) { this.grace -= ms / 1000; return }
-    this.slow = clamp(this.slow + (ms > 24 ? ms : -ms * 1.5) / 1000, 0, 3)
-    if (this.slow > 2 && this.tier > 0 && !this.forcedTier) { this.tier--; this.slow = 0; this.grace = 2; this.applyTier() }
+    // Fills up when more than about a third of the frames come late.
+    this.slow = clamp(this.slow + (ms > 21 ? ms : -ms) / 1000, 0, 3)
+    if (this.forcedTier) return
+    this.smooth = ms > 21 ? Math.max(0, this.smooth - 0.5) : this.smooth + ms / 1000
+    if (this.smooth > 12 && this.mayRise && (this.scale > 0 || this.tier < this.topTier)) {
+      // It may have been a passing load: climb back, but only until it gets slow again.
+      this.smooth = 0
+      this.rose = true
+      this.grace = 1.5
+      if (this.scale > 0) { this.scale--; this.resize() } else { this.tier++; this.scale = SCALES.length - 1; this.applyTier() }
+      return
+    }
+    if (this.slow < 1.2) return
+    if (this.rose) this.mayRise = false
+    this.slow = this.smooth = 0
+    this.grace = 1.5
+    if (this.scale < SCALES.length - 1) { this.scale++; this.resize() } else if (this.tier > 0) { this.tier--; this.scale = 0; this.applyTier() }
   }
   resize() {
     const w = this.container.clientWidth, h = this.container.clientHeight
     if (!w || !h) return
     this.size = { w, h }
+    const t = TIERS[this.tier]
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, t.dpr, Math.sqrt(t.pixels / (w * h))) * SCALES[this.scale])
     this.renderer.setSize(w, h, false)
     const pr = this.renderer.getPixelRatio()
     this.post?.setSize(w, h, pr)
@@ -256,7 +321,9 @@ export class World {
     await this.renderer.compileAsync(this.scene, this.rig.camera).catch(() => undefined)
     this.frame(0.016)
     this.emit({ type: 'ready' })
+    setTimeout(() => { if (!this.gone) void this.prepare() }, 600)
   }
+  private gone = false
   start() {
     if (this.running) return
     this.running = true
@@ -266,6 +333,7 @@ export class World {
       if (!this.running) return
       this.raf = requestAnimationFrame(loop)
       const ms = now - this.last
+      if (ms < MIN_FRAME) return
       this.last = now
       if (ms > 0 && ms < 400) this.adapt(ms)
       const t0 = performance.now()
@@ -277,7 +345,11 @@ export class World {
   }
   stop() { this.running = false; cancelAnimationFrame(this.raf) }
   dispose() {
+    this.gone = true
     this.stop()
+    if (this.flat) this.setFlat(false)
+    dropTwins()
+    this.inset.dispose()
     this.cleanup.forEach(f => f())
     this.scene.traverse(o => {
       const m = o as THREE.Mesh
@@ -910,6 +982,8 @@ export class World {
     const near = this.rig.dist < this.rig.fitDistance() * 0.9
     if (near !== this.near) { this.near = near; this.emit({ type: 'close', on: near }) }
     this.updateVision(dt)
+    if (this.visionT >= 1 !== this.flat) this.setFlat(!this.flat)
+    this.updateDetail()
     this.updateAnchors()
     if (this.post) {
       this.post.amount = 1 - clamp(this.visionT * 6, 0, 1)
@@ -930,16 +1004,23 @@ export class World {
     this.headCam.aspect = a.width / a.height
     this.headCam.updateProjectionMatrix()
     const r = this.renderer, x = a.left - b.left, y = b.bottom - a.bottom
+    if (this.inset.due(3)) {
+      const shadow = r.shadowMap.autoUpdate, ghost = this.guideGhost.group, seen = ghost.visible, pr = Math.min(devicePixelRatio, 2)
+      r.shadowMap.autoUpdate = false
+      // The ghost starts inside the robot, right in front of the lens.
+      ghost.visible = seen && this.guideGhost.ahead > 2.2
+      // Dots are sized for the picture they are drawn in.
+      const dots = dotScale.value
+      dotScale.value = a.height * pr / (2 * Math.tan(THREE.MathUtils.degToRad(this.headCam.fov / 2)))
+      this.inset.capture(r, this.scene, this.headCam, a.width * pr, a.height * pr)
+      dotScale.value = dots
+      ghost.visible = seen
+      r.shadowMap.autoUpdate = shadow
+    }
     r.setScissorTest(true)
     r.setViewport(x, y, a.width, a.height)
     r.setScissor(x, y, a.width, a.height)
-    const shadow = r.shadowMap.autoUpdate, ghost = this.guideGhost.group, seen = ghost.visible
-    r.shadowMap.autoUpdate = false
-    // The ghost starts inside the robot, right in front of the lens.
-    ghost.visible = seen && this.guideGhost.ahead > 2.2
-    r.render(this.scene, this.headCam)
-    ghost.visible = seen
-    r.shadowMap.autoUpdate = shadow
+    this.inset.draw(r)
     r.setScissorTest(false)
     r.setViewport(0, 0, this.size.w, this.size.h)
   }
@@ -954,7 +1035,8 @@ export class World {
     this.sun.color.set('#fff3df').lerp(new THREE.Color('#8fb0f0'), k)
     this.rim.intensity = lerp(0.7, 0.5, k)
     this.scene.environmentIntensity = lerp(0.52, 0.1, k)
-    for (const l of this.lamps) l.intensity = 150 * k
+    // A lamp costs the same whether it shines or not, so by day they are taken out.
+    for (const l of this.lamps) { l.intensity = 150 * k; l.visible = k > 0.003 }
     this.sky.emissive.set('#ffffff').lerp(new THREE.Color('#1d3358'), k)
   }
 

@@ -25,14 +25,17 @@ export const visionUniforms = {
   uVSignal: { value: new THREE.Color(SIGNAL) },
 }
 
-/** Things are drawn as dots on their surface; robots (`solid`) as plain grey clay. */
-export function withWorldShader<T extends THREE.Material>(material: T, grain = 1, solid = false, glow = false): T {
+/** Things are drawn as dots on their surface; robots (`solid`) as plain grey clay.
+ *  `flat` is the unlit version that takes over once robot vision covers everything. */
+export function withWorldShader<T extends THREE.Material>(material: T, grain = 1, solid = false, glow = false, flat = false): T {
+  if (!flat) material.userData.world = { solid, glow }
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, visionUniforms, { uGrain: { value: grain } })
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos; varying vec3 vLPos;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos; varying vec3 vLPos; varying vec3 vFlatN;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vLPos = position;
+        vFlatN = normalMatrix * normal;
         vec4 wPos4 = vec4(position, 1.0);
         #ifdef USE_INSTANCING
           wPos4 = instanceMatrix * wPos4;
@@ -40,13 +43,13 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
         vWPos = (modelMatrix * wPos4).xyz;`)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vWPos; varying vec3 vLPos;
+        varying vec3 vWPos; varying vec3 vLPos; varying vec3 vFlatN;
         uniform vec3 uVOrigin, uVSignal; uniform float uVRadius, uVOn, uGrain, uVSweep, uVDots, uVPx;
         float gHash(vec3 p){ p = fract(p*.3183099+.1); p *= 17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
         float gNoise(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
           return mix(mix(mix(gHash(i),gHash(i+vec3(1,0,0)),f.x),mix(gHash(i+vec3(0,1,0)),gHash(i+vec3(1,1,0)),f.x),f.y),
                      mix(mix(gHash(i+vec3(0,0,1)),gHash(i+vec3(1,0,1)),f.x),mix(gHash(i+vec3(0,1,1)),gHash(i+vec3(1,1,1)),f.x),f.y),f.z); }`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
+      .replace('#include <color_fragment>', flat || !grain ? '#include <color_fragment>' : `#include <color_fragment>
         float gFade = 1.0 - smoothstep(18.0, 60.0, length(vViewPosition));
         float g = (gNoise(vLPos*46.)-.5)*.07*gFade + (gNoise(vLPos*2.3)-.5)*.055;
         diffuseColor.rgb *= 1.0 + g*uGrain;`)
@@ -58,11 +61,11 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
           float inside = uVOn * (1.0 - smoothstep(uVRadius-.5, uVRadius, d));
           float ring = uVOn * exp(-pow((d-uVRadius)*3.2, 2.0));
           ${solid ? `
-          vec3 nn = normalize(normal);
+          vec3 nn = normalize(${flat ? 'vFlatN' : 'normal'});
           v = .10 + .47*max(dot(nn, normalize(vec3(.35,.8,.5))), 0.) + .10*max(dot(nn, normalize(vec3(-.8,.1,.35))), 0.);
           ` : `
-          float lum = clamp(dot(gl_FragColor.rgb, vec3(.3,.6,.1)), 0., 1.);
           vec3 fn = abs(cross(dFdx(vWPos), dFdy(vWPos)));
+          float lum = clamp(dot(gl_FragColor.rgb, vec3(.3,.6,.1))${flat && !glow ? ' * (.62 + .38 * fn.y / max(length(fn), 1e-9))' : ''}, 0., 1.);
           vec2 uv = fn.y > fn.x && fn.y > fn.z ? vWPos.xz : fn.x > fn.z ? vWPos.zy : vWPos.xy;
           vec2 du = dFdx(uv), dv = dFdy(uv);
           // World units per pixel; the grid halves or doubles so that dots keep their distance on screen.
@@ -85,9 +88,22 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
           gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(.0024,.0027,.003) + vec3(.97,.97,.95)*pow(max(v,0.), 2.2), inside) + ring*uVSignal;
         }`)
   }
-  material.customProgramCacheKey = () => `world-${grain}-${solid}-${glow}`
+  material.customProgramCacheKey = () => `world-${grain}-${solid}-${glow}-${flat}`
   return material
 }
+
+const twins = new Map<THREE.Material, THREE.MeshBasicMaterial>()
+/** The unlit twin of a world material: robot vision throws the lighting away, so it need not be worked out. */
+export function flatTwin(m: THREE.Material) {
+  const w = m.userData.world as { solid: boolean; glow: boolean } | undefined
+  if (!w) return null
+  let t = twins.get(m)
+  if (!t) twins.set(m, t = withWorldShader(new THREE.MeshBasicMaterial({ vertexColors: m.vertexColors }), 0, w.solid, w.glow, true))
+  const s = m as THREE.MeshStandardMaterial
+  if (!w.solid) { t.map = s.map ?? s.emissiveMap; if (s.map || !s.emissiveMap) t.color.copy(s.color) }
+  return t
+}
+export function dropTwins() { twins.forEach(t => t.dispose()); twins.clear() }
 
 export const materials: Record<Finish, THREE.MeshStandardMaterial> = {
   matte: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }), 0.25),

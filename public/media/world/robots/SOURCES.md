@@ -10,4 +10,6 @@
 | `stretch.*` | Stretch 3，Hello Robot | https://github.com/google-deepmind/mujoco_menagerie/tree/main/hello_robot_stretch_3 （0b8773a） | Apache-2.0 | 去掉手臂字样和传感器坐标标记 |
 | `so101.*` | SO-101，The Robot Studio | https://github.com/google-deepmind/mujoco_menagerie/tree/main/robotstudio_so101 （0b8773a） | Apache-2.0 | 重新上色；场景里放大约 1.6 倍 |
 
+`*.lite.glb` 是同一模型的轻量版，由 `scripts/robots/lite.sh` 从对应的 `.glb` 再减面得到，来源和许可与上表相同。
+
 许可证原文在 `licenses/`。
