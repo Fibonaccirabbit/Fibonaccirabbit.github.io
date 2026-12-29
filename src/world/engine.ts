@@ -283,8 +283,8 @@ export class World {
     this.frames.push(ms)
     if (this.frames.length > 240) this.frames.shift()
     if (this.grace > 0) { this.grace -= ms / 1000; return }
-    // Fills up when more than about a third of the frames come late.
-    this.slow = clamp(this.slow + (ms > 21 ? ms : -ms) / 1000, 0, 3)
+    // The aim is 60 fps: fills up when more than about 7% of the frames come late.
+    this.slow = clamp(this.slow + (ms > 21 ? ms : -ms * 0.15) / 1000, 0, 3)
     if (this.forcedTier) return
     this.smooth = ms > 21 ? Math.max(0, this.smooth - 0.5) : this.smooth + ms / 1000
     if (this.smooth > 12 && this.mayRise && (this.scale > 0 || this.tier < this.topTier)) {
