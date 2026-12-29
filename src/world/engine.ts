@@ -8,6 +8,7 @@ import { ArmBench, BENCH, type Block } from './arm'
 import { Post } from './post'
 import { Rig } from './rig'
 import { STYLES } from './stations'
+import type { Sheet } from './sheets'
 import { buildLab, CENTER, HALL, PLATFORM_TOUR, tote, type LabPlace, type PlacedStation } from './lab'
 import { Duck } from './robots/duck'
 import { Go2, type Trick } from './robots/go2'
@@ -44,6 +45,8 @@ const TIERS = [
   { dpr: 2, shadow: 2048, post: true, rays: 220, cloud: 14000 },
 ]
 
+const NIGHT = new THREE.Color('#0b1117')
+
 export class World {
   readonly canvas: HTMLCanvasElement
   readonly rig = new Rig()
@@ -62,14 +65,14 @@ export class World {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private post: Post | null = null
-  private sun = new THREE.DirectionalLight('#fffaf3', 2.7)
+  private sun = new THREE.DirectionalLight('#fff3df', 2.75)
   private nav: NavGrid
   private solids: Solid[]
   private stations: PlacedStation[]
   private lines = new Lines(1200)
   private lidar: Lidar
-  private planLine = new Ribbon('#ffb27a', 0.13, true)
-  private cartLine = new Ribbon('#ffd166', 0.13, true)
+  private planLine = new Ribbon('#f07a2a', 0.13, true)
+  private cartLine = new Ribbon('#f59f1e', 0.13, true)
   private futures: Futures
   private steps: THREE.Mesh[] = []
   private ring: THREE.Mesh
@@ -125,7 +128,7 @@ export class World {
     this.canvas.setAttribute('aria-hidden', 'true')
     container.appendChild(this.canvas)
     this.renderer.toneMapping = THREE.NeutralToneMapping
-    this.renderer.toneMappingExposure = 1.2
+    this.renderer.toneMappingExposure = 1
     this.renderer.shadowMap.enabled = true
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     visionUniforms.uVOn.value = 0
@@ -134,7 +137,7 @@ export class World {
     // Light: rows of LED tubes as image-based light, one soft key for shadows, cool rim.
     this.env = labEnvironment(this.renderer)
     this.scene.environment = this.env
-    this.scene.environmentIntensity = 0.75
+    this.scene.environmentIntensity = 0.52
     this.scene.background = new THREE.Color(HALL)
     this.scene.fog = new THREE.Fog(HALL, 46, 88)
     const rim = new THREE.DirectionalLight('#a9c8ff', 0.7)
@@ -152,6 +155,8 @@ export class World {
     this.scene.add(root)
     const lab = buildLab(root, places)
     this.solids = lab.solids
+    this.setSheets = lab.setSheets
+    this.dusk = lab.dusk
     this.stations = lab.stations
     this.nav = new NavGrid(this.solids)
     root.add(this.guide.model.root, this.dog.model.root, this.duck.model.root, this.cart.model.root, this.arm.root, ...this.cart.parcels.map(p => p.mesh))
@@ -169,7 +174,7 @@ export class World {
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.amber, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }))
     this.ring.renderOrder = 4
     for (let i = 0; i < 2; i++) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.42).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffb27a', transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }))
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.17, 0.42).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#f07a2a', transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }))
       this.steps.push(m)
       root.add(m)
     }
@@ -187,6 +192,9 @@ export class World {
     this.rig.overview(true)
   }
   readonly gpu: string
+  /** Replaces the text on screens and posters, for a language switch. */
+  readonly setSheets: (places: { id: string; sheets: Sheet[] }[]) => void
+  private dusk: THREE.MeshBasicMaterial
   private planFlash = 0
   private near = false
 
@@ -799,7 +807,8 @@ export class World {
     this.visionT = clamp(this.visionT + (this.vision ? dt / 1.7 : -dt / 0.55), 0, 1)
     const on = this.visionT
     u.uVOn.value = on > 0 ? 1 : 0
-    ;(this.scene.background as THREE.Color).set(on > 0.5 ? '#0b1117' : HALL)
+    ;(this.scene.background as THREE.Color).set(HALL).lerp(NIGHT, clamp(on * 1.6, 0, 1))
+    this.dusk.color.copy(this.scene.background as THREE.Color)
     ;(this.scene.fog as THREE.Fog).color.copy(this.scene.background as THREE.Color)
     u.uVRadius.value = on >= 1 ? 1e4 : Math.pow(on, 2.1) * 75
     u.uVOrigin.value.set(g.pos.x, 0, g.pos.z)

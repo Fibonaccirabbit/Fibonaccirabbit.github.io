@@ -5,8 +5,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 
 export const C = {
-  wall: '#7d868e', wallDark: '#434a52', panel: '#5a626a', alu: '#a9b0b6', steel: '#8d959b', dark: '#1d2125', rubber: '#26292c', mat: '#2d3236', benchTop: '#50565c',
-  white: '#dfe2e4', wood: '#9c7d58', tote: '#4b5a68', totedark: '#36424e', safety: '#d9a41c', red: '#a63a2b', blue: '#2f5f9e', cyan: '#7de0d2', glass: '#9fb6c2', amber: '#ffb27a',
+  wall: '#edf0f2', wallDark: '#dbe3ea', panel: '#c3cbd2', alu: '#c4cace', steel: '#b4bbc0', dark: '#2b3036', rubber: '#33393f', arena: '#2b68a3', mat: '#3a4148', benchTop: '#e3e6e8',
+  white: '#fafbfb', wood: '#cfb08a', tote: '#3f7fc0', totedark: '#2c619a', safety: '#f5b51e', red: '#d8452f', blue: '#2f74c0', cyan: '#7de0d2', glass: '#cfe3ec', amber: '#f07a2a',
 } as const
 
 export type Finish = 'matte' | 'gloss' | 'metal' | 'glow'
@@ -49,7 +49,7 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
           float inside = uVOn * (1.0 - smoothstep(uVRadius-1.2, uVRadius, d));
           float ring = uVOn * exp(-pow((d-uVRadius)*2.2, 2.0));
           float lum = dot(gl_FragColor.rgb, vec3(.3,.6,.1));
-          vec3 seen = vec3(.006,.012,.021) + min(lum, 1.1)*vec3(.014,.026,.038);
+          vec3 seen = vec3(.006,.012,.021) + min(lum, 1.1)*vec3(.007,.014,.021);
           vec2 gl = smoothstep(vec2(.475), vec2(.5), abs(fract(vWPos.xz)-.5));
           seen += vec3(.010,.034,.042) * max(gl.x, gl.y) * step(vWPos.y, 1.03);
           gl_FragColor.rgb = mix(gl_FragColor.rgb, seen, inside) + ring*vec3(.05,.75,.8);

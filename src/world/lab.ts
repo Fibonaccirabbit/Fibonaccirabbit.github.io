@@ -1,7 +1,7 @@
 // The lab itself: concrete hall with two walls, marked delivery lane, stair-and-ramp test platform,
 // workstations built from content/world.json and a few props.
 import * as THREE from 'three'
-import { box, C, cyl, Kit, puck, torus, type P2 } from './kit'
+import { box, C, cyl, Kit, puck, torus, withWorldShader, type P2 } from './kit'
 import { BOARD, RAMP, ROAD, STEPS, TERRACE, heightAt, type Solid } from './nav'
 import { BENCH } from './arm'
 import { concreteMaterial } from './robots/look'
@@ -14,8 +14,8 @@ export interface PlacedStation { id: string; group: THREE.Group; plot: Plot; top
 
 export const CENTER = { x: ROAD.cx, z: ROAD.cz }
 export const PLATFORM_TOUR: P2[] = [{ x: -6.6, z: -4.6 }, { x: -4.4, z: -6.3 }, { x: 0.9, z: -5.6 }]
-/** Dark hall outside the lit area; the page uses the same colour. */
-export const HALL = '#15191d'
+/** Bright haze around the lab; the page uses the same colour. */
+export const HALL = '#e6ebee'
 const WALL_H = 5.4, X0 = -BOARD.hx - 0.1, Z0 = -BOARD.hz - 0.1
 const GANTRY = { x: -1.35, z: 1.0, w: 2.3, h: 3.7 }
 
@@ -33,6 +33,19 @@ function ringShape(grow: number, width: number) {
   return new THREE.ShapeGeometry(s, 16).rotateX(-Math.PI / 2)
 }
 
+/** Soft sky seen through frosted glass. */
+function daylight() {
+  const c = document.createElement('canvas'), g = c.getContext('2d')!
+  c.width = 8; c.height = 128
+  const f = g.createLinearGradient(0, 0, 0, 128)
+  f.addColorStop(0, '#8fc3ee'); f.addColorStop(0.6, '#cfe6f7'); f.addColorStop(1, '#f6fafc')
+  g.fillStyle = f
+  g.fillRect(0, 0, 8, 128)
+  const map = new THREE.CanvasTexture(c)
+  map.colorSpace = THREE.SRGBColorSpace
+  return withWorldShader(new THREE.MeshStandardMaterial({ color: '#000', emissive: '#fff', emissiveMap: map, emissiveIntensity: 0.95, roughness: 0.2 }), 0)
+}
+
 export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   const solids: Solid[] = [
     { x: 0, z: Z0 - 0.1, hx: BOARD.hx, hz: 0.1, y0: 0, y1: WALL_H, noNav: true },
@@ -42,7 +55,7 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   floor.rotation.x = -Math.PI / 2
   floor.receiveShadow = true
   scene.add(floor)
-  // The hall falls off into the dark around the lit area.
+  // The floor fades into the haze around the lab.
   const shade = document.createElement('canvas'), sg = shade.getContext('2d')!
   shade.width = shade.height = 256
   const fall = sg.createRadialGradient(128, 128, 38, 128, 128, 100)
@@ -57,8 +70,8 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
 
   const k = new Kit(), tape = (w: number, d: number, x: number, z: number, color: string, y = 0.006) => k.add(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), color, { p: [x, y, z] })
   // Slab joints.
-  for (let x = -9; x <= 21; x += 6) tape(0.02, 60, x, 15, '#33373a', 0.003)
-  for (let z = -5; z <= 25; z += 6) tape(60, 0.02, 15, z, '#33373a', 0.003)
+  for (let x = -9; x <= 21; x += 6) tape(0.02, 60, x, 15, '#b3b9bd', 0.003)
+  for (let z = -5; z <= 25; z += 6) tape(60, 0.02, 15, z, '#b3b9bd', 0.003)
 
   // ── Walls: panels, skirting, cable tray and a light line ──
   const wall = (len: number, along: 'x' | 'z') => {
@@ -68,14 +81,28 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
       k.add(box(step - 0.025, 3.6, 0.1, 0.012), C.wall, { p: at(3.55, 0.05), r: [0, ry, 0] }).add(box(step - 0.025, 1.7, 0.12, 0.012), C.wallDark, { p: at(0.87, 0.04), r: [0, ry, 0] })
     }
     const mid = -13 + len / 2, strip = (y: number, off: number, h: number, d: number, color: string, finish: 'matte' | 'metal' | 'glow' = 'matte') => k.add(along === 'x' ? box(len, h, d, 0.006) : box(d, h, len, 0.006), color, { p: along === 'x' ? [mid, y, Z0 + off] : [X0 + off, y, mid + 4] }, finish)
-    strip(0.09, 0.03, 0.18, 0.05, C.dark)
+    strip(0.09, 0.03, 0.18, 0.05, '#8794a0')
     strip(4.62, 0.17, 0.05, 0.34, C.alu, 'metal'); strip(4.7, 0.33, 0.12, 0.02, C.alu, 'metal')
     strip(4.67, 0.12, 0.05, 0.06, C.dark); strip(4.67, 0.2, 0.05, 0.06, C.blue); strip(4.56, 0.3, 0.025, 0.05, '#dfeaf5', 'glow')
-    strip(5.4, 0, 0.1, 0.16, C.dark)
+    strip(5.4, 0, 0.1, 0.16, C.alu); strip(1.76, 0.03, 0.07, 0.03, C.blue)
   }
   wall(28.8, 'x'); wall(19.2, 'z')
   // Behind the panels, so seams stay dark.
-  k.add(box(28.9, 5.4, 0.1, 0.01), C.dark, { p: [1.4, 2.7, Z0 - 0.17] }).add(box(0.1, 5.4, 19.3, 0.01), C.dark, { p: [X0 - 0.17, 2.7, 0.6] })
+  k.add(box(28.9, 5.4, 0.1, 0.01), '#aeb7be', { p: [1.4, 2.7, Z0 - 0.17] }).add(box(0.1, 5.4, 19.3, 0.01), '#aeb7be', { p: [X0 - 0.17, 2.7, 0.6] })
+  // Clerestory windows: daylight above the stations.
+  const sky = daylight()
+  for (const [along, from, count] of [['x', -11.8, 11], ['z', -7.8, 7]] as const) for (let i = 0; i < count; i++) {
+    const u = from + i * 2.4, ry = along === 'x' ? 0 : Math.PI / 2, at = (off: number, y = 3.72): [number, number, number] => (along === 'x' ? [u, y, Z0 + off] : [X0 + off, y, u])
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.15), sky)
+    glass.position.set(...at(0.035)); glass.rotation.y = ry
+    scene.add(glass)
+    for (const e of [-1, 1]) {
+      k.add(box(2.12, 0.06, 0.09, 0.008), C.white, { p: at(0.04, 3.72 + e * 0.6), r: [0, ry, 0] })
+      const side = at(0.04); if (along === 'x') side[0] += e * 1.03; else side[2] += e * 1.03
+      k.add(box(0.06, 1.2, 0.09, 0.008), C.white, { p: side, r: [0, ry, 0] })
+    }
+    k.add(box(0.035, 1.15, 0.05, 0.004), C.white, { p: at(0.05), r: [0, ry, 0] })
+  }
   // Extinguisher and socket boxes.
   k.add(cyl(0.13, 0.13, 0.62, 18), C.red, { p: [X0 + 0.2, 1.1, 4.95] }).add(cyl(0.05, 0.1, 0.12, 14), C.dark, { p: [X0 + 0.2, 1.46, 4.95] }).add(box(0.02, 0.4, 0.4, 0.004), C.red, { p: [X0 + 0.04, 2.2, 4.95] })
   for (const x of [0.6, 4.7, 8.8]) k.add(box(0.3, 0.42, 0.1, 0.012), C.white, { p: [x, 2.0, Z0 + 0.08] }).add(cyl(0.03, 0.03, 2.5, 8), C.alu, { p: [x, 3.4, Z0 + 0.06] }, 'metal')
@@ -84,7 +111,7 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   for (const g of [ROAD.w, -ROAD.w]) k.add(ringShape(g, 0.075), C.safety, { p: [0, 0.007, 0] })
   STOPS.forEach((s, i) => {
     const t = tableAt(i), c = Math.cos(s.yaw), n = Math.sin(s.yaw)
-    for (const e of [-1, 1]) { k.add(new THREE.PlaneGeometry(0.06, 1.1).rotateX(-Math.PI / 2), C.white, { p: [s.x + n * e * 0.75, 0.008, s.z + c * e * 0.75], r: [0, s.yaw + Math.PI / 2, 0] }) }
+    for (const e of [-1, 1]) { k.add(new THREE.PlaneGeometry(0.06, 1.1).rotateX(-Math.PI / 2), C.blue, { p: [s.x + n * e * 0.75, 0.008, s.z + c * e * 0.75], r: [0, s.yaw + Math.PI / 2, 0] }) }
     k.add(box(TABLE.hx * 2, 0.05, TABLE.hz * 2, 0.01), C.benchTop, { p: [t.x, TABLE.top - 0.025, t.z] }).add(box(TABLE.hx * 2 - 0.1, 0.03, TABLE.hz * 2 - 0.1, 0.006), C.panel, { p: [t.x, 0.3, t.z] })
     for (const x of [-1, 1]) for (const z of [-1, 1]) k.add(box(0.06, TABLE.top - 0.05, 0.06, 0.006), C.alu, { p: [t.x + x * (TABLE.hx - 0.05), (TABLE.top - 0.05) / 2, t.z + z * (TABLE.hz - 0.05)] }, 'metal')
     solids.push({ x: t.x, z: t.z, hx: TABLE.hx, hz: TABLE.hz, y0: 0, y1: TABLE.top })
@@ -92,24 +119,24 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
 
   // ── Test platform: steel frame, plywood deck, stairs and ramp ──
   const tw = TERRACE.x1 - TERRACE.x0, td = TERRACE.z1 - TERRACE.z0, tx = (TERRACE.x0 + TERRACE.x1) / 2, tz = (TERRACE.z0 + TERRACE.z1) / 2, edge = TERRACE.z1
-  k.add(box(tw - 0.1, 0.9, td - 0.1, 0.01), '#2a2e32', { p: [tx, 0.45, tz] }).add(box(tw, 0.07, td, 0.008), '#8a7a62', { p: [tx, 0.965, tz] })
+  k.add(box(tw - 0.1, 0.9, td - 0.1, 0.01), '#d5dbe0', { p: [tx, 0.45, tz] }).add(box(tw, 0.07, td, 0.008), '#d3b995', { p: [tx, 0.965, tz] })
   for (let i = 0; i <= 5; i++) { const x = TERRACE.x0 + 0.04 + i * (tw - 0.08) / 5; k.add(box(0.08, 0.93, 0.08, 0.008), C.alu, { p: [x, 0.465, edge - 0.02] }, 'metal') }
   for (const y of [0.1, 0.88]) k.add(box(tw, 0.08, 0.06, 0.008), C.alu, { p: [tx, y, edge - 0.01] }, 'metal')
   k.add(box(tw, 0.012, 0.09, 0.003), C.safety, { p: [tx, 1.002, edge - 0.06] }).add(box(0.09, 0.012, td, 0.003), C.safety, { p: [TERRACE.x1 - 0.06, 1.002, tz] })
-  for (let i = 1; i < 4; i++) k.add(box(0.012, 0.006, td - 0.2, 0.001), '#4d453a', { p: [TERRACE.x0 + i * tw / 4, 1.0, tz] })
+  for (let i = 1; i < 4; i++) k.add(box(0.012, 0.006, td - 0.2, 0.001), '#a98f6c', { p: [TERRACE.x0 + i * tw / 4, 1.0, tz] })
   const sx = (STEPS.x0 + STEPS.x1) / 2, sw = STEPS.x1 - STEPS.x0
   for (let i = 0; i < STEPS.count; i++) {
     const h = TERRACE.h - STEPS.rise * (i + 1), z = STEPS.z0 + STEPS.tread * (i + 0.5)
-    k.add(box(sw, h, STEPS.tread, 0.006), '#8a7a62', { p: [sx, h / 2, z] }).add(box(sw, 0.012, 0.05, 0.003), C.safety, { p: [sx, h + 0.002, z + STEPS.tread / 2 - 0.035] })
+    k.add(box(sw, h, STEPS.tread, 0.006), '#d3b995', { p: [sx, h / 2, z] }).add(box(sw, 0.012, 0.05, 0.003), C.safety, { p: [sx, h + 0.002, z + STEPS.tread / 2 - 0.035] })
   }
   const wedge = new THREE.Shape([new THREE.Vector2(RAMP.x0, 0), new THREE.Vector2(RAMP.x1 + 0.05, 0), new THREE.Vector2(RAMP.x1 + 0.05, 0.012), new THREE.Vector2(RAMP.x0, TERRACE.h)])
-  k.add(new THREE.ExtrudeGeometry(wedge, { depth: RAMP.z1 - RAMP.z0, bevelEnabled: false }), '#3a3e42', { p: [0, 0, RAMP.z0] })
+  k.add(new THREE.ExtrudeGeometry(wedge, { depth: RAMP.z1 - RAMP.z0, bevelEnabled: false }), '#8b969f', { p: [0, 0, RAMP.z0] })
   const slope = Math.atan2(TERRACE.h, RAMP.x1 - RAMP.x0), rz = (RAMP.z0 + RAMP.z1) / 2
-  for (let i = 0; i < 9; i++) { const x = RAMP.x0 + 0.2 + i * 0.4; k.add(box(0.05, 0.014, RAMP.z1 - RAMP.z0 - 0.3, 0.003), '#6b7075', { p: [x, heightAt(x, rz) + 0.004, rz], r: [0, 0, -slope] }) }
+  for (let i = 0; i < 9; i++) { const x = RAMP.x0 + 0.2 + i * 0.4; k.add(box(0.05, 0.014, RAMP.z1 - RAMP.z0 - 0.3, 0.003), '#5f6a73', { p: [x, heightAt(x, rz) + 0.004, rz], r: [0, 0, -slope] }) }
   for (const z of [RAMP.z0 + 0.05, RAMP.z1 - 0.05]) k.add(box(3.72, 0.012, 0.08, 0.003), C.safety, { p: [(RAMP.x0 + RAMP.x1) / 2, 0.505, z], r: [0, 0, -slope] })
 
   // ── Centre: rubber test mat with a cross, and a safety gantry ──
-  k.add(box(3.7, 0.02, 3.7, 0.006), C.rubber, { p: [CENTER.x, 0.008, CENTER.z] })
+  k.add(box(3.7, 0.02, 3.7, 0.006), C.arena, { p: [CENTER.x, 0.008, CENTER.z] })
   for (const s of [-1, 1]) { tape(3.55, 0.05, CENTER.x, CENTER.z + s * 1.75, C.white, 0.021); tape(0.05, 3.55, CENTER.x + s * 1.75, CENTER.z, C.white, 0.021) }
   tape(0.5, 0.04, CENTER.x, CENTER.z, C.white, 0.021); tape(0.04, 0.5, CENTER.x, CENTER.z, C.white, 0.021)
   for (const s of [-1, 1]) {
@@ -127,7 +154,7 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   // ── Props ──
   const prop = (x: number, z: number, hx: number, hz: number, y1: number) => solids.push({ x, z, hx, hz, y0: 0, y1 })
   for (const [x, z] of [[0.75, -4.6], [0.75, -7.75], [-8.3, -1.95]]) {
-    k.add(box(0.36, 0.03, 0.36, 0.01), '#c4562a', { p: [x, 0.015, z] }).add(cyl(0.03, 0.13, 0.6, 20), '#c4562a', { p: [x, 0.32, z] }).add(cyl(0.066, 0.094, 0.16, 20), C.white, { p: [x, 0.36, z] })
+    k.add(box(0.36, 0.03, 0.36, 0.01), '#ee6a22', { p: [x, 0.015, z] }).add(cyl(0.03, 0.13, 0.6, 20), '#ee6a22', { p: [x, 0.32, z] }).add(cyl(0.066, 0.094, 0.16, 20), C.white, { p: [x, 0.36, z] })
     solids.push({ x, z, r: 0.18, y0: 0, y1: 0.6 })
   }
   // Pallet with totes, and a charging pad.
@@ -139,6 +166,7 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   prop(-4.9, -1.98, 0.45, 0.06, 0.5)
 
   // ── Stations from data ──
+  const refresh: { id: string; set: (sheets: Sheet[]) => void }[] = []
   const stations: PlacedStation[] = [], used = new Set(places.map(p => p.plot).filter(p => p !== undefined))
   for (const place of places) {
     let index = place.plot
@@ -151,7 +179,8 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
     spec.panels.forEach((p, i) => {
       if (!place.sheets.length) return
       // With more panels than entries, repeat; figures go first.
-      const s = p.list ? listMesh(place.sheets, p.kind, p.w, p.h) : sheetMesh(place.sheets[i % place.sheets.length], p.kind, p.w, p.h)
+      const made = p.list ? listMesh(place.sheets, p.kind, p.w, p.h) : sheetMesh(place.sheets[i % place.sheets.length], p.kind, p.w, p.h), s = made.mesh
+      refresh.push({ id: place.id, set: sheets => { if (sheets.length) made.set(p.list ? sheets : [sheets[i % sheets.length]]) } })
       s.position.set(p.x, p.y, p.z)
       s.rotation.set(p.tilt ?? 0, p.ry ?? 0, 0, 'YXZ')
       group.add(s)
@@ -164,7 +193,9 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   }
   solids.push({ x: BENCH.x, z: BENCH.z, hx: BENCH.w / 2, hz: BENCH.d / 2, y0: 0, y1: BENCH.top })
   scene.add(k.build())
-  return { solids, stations }
+  /** New text (another language) on every screen and poster. */
+  const setSheets = (next: { id: string; sheets: Sheet[] }[]) => { for (const r of refresh) { const p = next.find(n => n.id === r.id); if (p) r.set(p.sheets) } }
+  return { solids, stations, setSheets, dusk: dusk.material }
 }
 
 /** Plastic Euro container centred at x, y, z. */

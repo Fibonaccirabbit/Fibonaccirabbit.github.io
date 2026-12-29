@@ -42,8 +42,9 @@ export default function WorldStage({ places, owner, root, vision, setVision, exp
   const callbacks = useRef({ onReady, onClose, onFail })
   callbacks.current = { onReady, onClose, onFail }
   const touch = useMemo(() => matchMedia('(pointer: coarse)').matches, [])
-  // The scene is built once per visit; a language switch only changes the text around it.
-  const scene = useRef(places.filter(p => p.style in STYLES).map(p => ({ id: p.id, style: p.style as StationStyle, color: p.color, plot: p.plot, sheets: placeSheets(p, owner, places) })))
+  // The scene is built once per visit; a language switch only repaints its screens and posters.
+  const stations = useMemo(() => places.filter(p => p.style in STYLES).map(p => ({ id: p.id, style: p.style as StationStyle, color: p.color, plot: p.plot, sheets: placeSheets(p, owner, places) })), [places, owner])
+  const scene = useRef(stations)
 
   const speak = useCallback((who: Speaker, b: Bubble, ms = 5200) => {
     clearTimeout(timers.current[who])
@@ -100,6 +101,7 @@ export default function WorldStage({ places, owner, root, vision, setVision, exp
   }, [speak])
 
   useEffect(() => { engine.current?.setVision(vision) }, [vision])
+  useEffect(() => { if (scene.current !== stations) { scene.current = stations; engine.current?.setSheets(stations) } }, [stations, ready])
   useEffect(() => { if (engine.current) engine.current.layers = layers }, [layers])
   useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), duck: t('world.det.duck'), crate: t('world.det.crate'), block: t('world.det.block') } }, [t, ready])
   useEffect(() => {

@@ -15,7 +15,7 @@ export class Duck extends Walker {
   headTop = new THREE.Vector3()
   /** Seconds left of the greeting shown after a click. */
   excited = 0
-  gait = new Gait({ offsets: [{ x: HALF, z: MID_Z }, { x: -HALF, z: MID_Z }], phases: [0, 0.5], swing: 0.44, lift: 0.028, tolerance: 0.02, heightAt: groundM })
+  gait = new Gait({ offsets: [{ x: HALF, z: MID_Z }, { x: -HALF, z: MID_Z }], phases: [0, 0.5], swing: 0.44, lift: 0.014, tolerance: 0.02, heightAt: groundM })
   private legs: Chain[]
   private flat: THREE.Quaternion[]
   private head = { yaw: 0, pitch: 0, roll: 0 }
@@ -31,6 +31,7 @@ export class Duck extends Walker {
     this.flat = this.legs.map(c => { c.forward(); return c.rot.clone() })
     const home = [0.002, 0.053, -0.63, 1.368, -0.784, -0.003, -0.065, 0.635, 1.379, -0.796]
     ;['left', 'right'].forEach((s, i) => LEG.forEach((j, k) => model.set(`${s}_${j}`, home[i * 5 + k])))
+    this.legs.forEach(c => c.guard({}))
   }
   teleport(p: P2, yaw: number) { this.pos = { ...p }; this.yaw = yaw; const x = p.x / M, z = p.z / M; this.gait.reset({ x, z }, yaw); this.y = groundM(x, z) + STAND }
 
@@ -47,7 +48,7 @@ export class Duck extends Walker {
     m.root.quaternion.setFromEuler(new THREE.Euler(0.03 + v * 0.12, this.yaw, Math.sin(ph + 0.5) * 0.05 * w, 'YXZ'))
     m.root.updateMatrixWorld(true)
     g.feet.forEach((f, i) => {
-      const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(f.swinging ? Math.sin(f.s * Math.PI) * 0.18 : 0, f.yaw, 0, 'YXZ')).multiply(TO_THREE)
+      const turn = new THREE.Quaternion().setFromEuler(new THREE.Euler(f.swinging ? Math.sin(f.s * Math.PI) * 0.12 : 0, f.yaw, 0, 'YXZ')).multiply(TO_THREE)
       const target = ANKLE.clone().applyQuaternion(turn).add(f.pos).multiplyScalar(M)
       this.legs[i].solve(m.toBase(target), m.rotToBase(turn).multiply(this.flat[i]))
     })

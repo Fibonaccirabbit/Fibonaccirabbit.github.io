@@ -91,6 +91,21 @@ const scenarios = {
     assert.ok(await s.world('Math.hypot(w.arm.blocks[1].pos.x - w.arm.blocks[1].home.x, w.arm.blocks[1].pos.z - w.arm.blocks[1].home.z) < 0.03'), 'the block is home')
     await s.done()
   },
+  'the legs of both bipeds stay on their footsteps during a long tour': async () => {
+    const s = await open(DESKTOP, { path: '/?debug3d&tier=0' })
+    const r = await s.world(`(() => {
+      w.stop(); w.renderer.render = () => {}
+      const e = new w.guide.model.root.position.constructor(), out = {}
+      const check = (name, bot, link, sole) => { const o = out[name] ??= { n: 0, off: 0, run: 0, longest: 0 }; bot.model.root.updateMatrixWorld(true); let bad = false
+        bot.gait.feet.forEach((f, k) => { const l = bot.model.links.get((k ? 'right' : 'left') + link); e.setFromMatrixPosition(l.matrixWorld); if (Math.hypot(e.x / 1.9 - f.pos.x, e.z / 1.9 - f.pos.z, e.y / 1.9 - f.pos.y - sole) > 0.06) bad = true })
+        o.n++; if (bad) o.off++; o.run = bad ? o.run + 1 : 0; o.longest = Math.max(o.longest, o.run) }
+      for (const id of ['devices', 'navigation', 'papers', 'blog', 'perception', 'awards', 'experience', 'about', 'education']) { w.visit(id); for (let i = 0; i < 700; i++) { w.frame(1 / 60); check('guide', w.guide, '_ankle_roll_link', 0.049); const o = out.duck ??= { worst: 0 }; o.worst = Math.max(o.worst, ...w.duck.legs.map(l => l.error)) } }
+      return out })()`)
+    assert.ok(r.guide.off / r.guide.n < 0.01 && r.guide.longest < 12, `the guide's ankles follow its footsteps ${JSON.stringify(r.guide)}`)
+    assert.ok(r.duck.worst < 0.03, `the duck's ankles follow its footsteps ${JSON.stringify(r.duck)}`)
+    console.log('      feet', JSON.stringify(r))
+    await s.done()
+  },
   'quadruped and small biped react to a click': async () => {
     const s = await open(DESKTOP)
     await wait(s.page, 1500)

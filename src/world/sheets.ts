@@ -40,7 +40,7 @@ function panel(kind: SheetKind, w: number, h: number, paint: (g: CanvasRendering
   draw()
   const material = dark
     ? new THREE.MeshStandardMaterial({ color: '#000', emissive: '#fff', emissiveMap: tex, emissiveIntensity: 0.95, roughness: 0.18 })
-    : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55 })
+    : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, emissive: '#fff', emissiveMap: tex, emissiveIntensity: 0.22 })
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), withWorldShader(material, 0))
   mesh.receiveShadow = !dark
   return { mesh, draw }
@@ -48,7 +48,8 @@ function panel(kind: SheetKind, w: number, h: number, paint: (g: CanvasRendering
 
 /** One entry: title, a line of detail and its figure. */
 export function sheetMesh(sheet: Sheet, kind: SheetKind, w: number, h: number) {
-  const dark = kind === 'screen', img = sheet.image ? new Image() : null
+  const dark = kind === 'screen'
+  let img: HTMLImageElement | null = null
   const { mesh, draw } = panel(kind, w, h, (g, W, H) => {
     const pad = W * 0.055, size = Math.min(W * (img ? 0.05 : 0.085), H * 0.13)
     let y = pad
@@ -66,20 +67,26 @@ export function sheetMesh(sheet: Sheet, kind: SheetKind, w: number, h: number) {
     g.fillRect(x - 6, iy - 6, iw + 12, ih + 12)
     g.drawImage(img, x, iy, iw, ih)
     if (dark || !sheet.body) return
-    const small = size * 0.78, from = iy + ih + pad * 0.8, room = Math.floor((H - from - pad * 0.5) / (small * 1.4))
+    const small = size * 0.95, from = iy + ih + pad * 0.8, room = Math.floor((H - from - pad * 0.5) / (small * 1.4))
     if (room < 2) return
     g.font = `${small}px ${FONT}`
     g.fillStyle = '#2b3742'
     wrap(g, sheet.body, W - pad * 2, room).forEach((l, i) => g.fillText(l, pad, from + i * small * 1.4))
   })
-  if (img) { img.onload = draw; img.src = sheet.image! }
-  return mesh
+  const set = ([next]: Sheet[]) => {
+    const same = img && next.image === sheet.image
+    sheet = next
+    if (!same) { img = next.image ? new Image() : null; if (img) { img.onload = draw; img.src = next.image! } }
+    draw()
+  }
+  set([sheet])
+  return { mesh, set }
 }
 
 /** Titles of several entries, as many as fit. */
 export function listMesh(sheets: Sheet[], kind: SheetKind, w: number, h: number) {
   const dark = kind === 'screen'
-  return panel(kind, w, h, (g, W, H) => {
+  const { mesh, draw } = panel(kind, w, h, (g, W, H) => {
     const pad = W * 0.07, size = Math.min(W * 0.062, H * 0.085)
     let y = pad
     for (const s of sheets) {
@@ -91,5 +98,6 @@ export function listMesh(sheets: Sheet[], kind: SheetKind, w: number, h: number)
       if (s.note) { g.font = `${size * 0.66}px ${FONT}`; g.fillStyle = dark ? '#9db0ba' : '#52606b'; g.fillText(wrap(g, s.note, W - pad * 2, 1)[0], pad, y + size * 0.1); y += size }
       y += size * 0.75
     }
-  }).mesh
+  })
+  return { mesh, set: (next: Sheet[]) => { sheets = next; draw() } }
 }

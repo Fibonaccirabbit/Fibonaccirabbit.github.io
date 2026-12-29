@@ -33,9 +33,9 @@ export class RP1 extends Walker {
   constructor(readonly model: RobotModel) {
     super({ accel: 1.8, turn: 1.8, look: 0.55, stop: 0.08 })
     model.root.scale.setScalar(M)
-    this.legs = ['left', 'right'].map(s => new Chain(model, LEG.map(j => `${s}_${j}_joint`)))
     // Start bent so the solver never sits on the straight-leg singularity.
     for (const [s, k] of [['left', 1], ['right', -1]] as const) { model.set(`${s}_hip_pitch_joint`, -0.35 * k); model.set(`${s}_knee_joint`, -0.7 * k); model.set(`${s}_ankle_pitch_joint`, -0.35) }
+    this.legs = [1, -1].map(k => new Chain(model, LEG.map(j => `${k > 0 ? 'left' : 'right'}_${j}_joint`)).guard({ hip_roll: k > 0 ? [-0.55, 0.65] : [-0.65, 0.55], hip_yaw: [-1, 1] }))
   }
   teleport(p: P2, yaw: number) { this.pos = { ...p }; this.yaw = yaw; const x = p.x / M, z = p.z / M; this.gait.reset({ x, z }, yaw); this.y = groundM(x, z) + STAND }
   /** Between the hands, where a carried box sits. */

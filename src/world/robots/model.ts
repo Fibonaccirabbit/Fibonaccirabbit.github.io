@@ -67,11 +67,22 @@ export class Chain {
   private z: THREE.Vector3[]
   readonly pos = new THREE.Vector3()
   readonly rot = new THREE.Quaternion()
+  /** Metres between the tool point and its target after the last solve (guarded chains only). */
+  error = 0
+  private home: number[] | null = null
+  private ranges: [number, number][]
   /** `orient` weighs rotation against position (0 = position only); `tool` is a point on the last link. */
   constructor(private robot: RobotModel, names: string[], private orient = 1, private tool = new THREE.Vector3()) {
     this.js = names.map(n => robot.joints.get(n)!)
+    this.ranges = this.js.map(j => [j.range?.[0] ?? -9, j.range?.[1] ?? 9])
     this.p = names.map(() => new THREE.Vector3())
     this.z = names.map(() => new THREE.Vector3())
+  }
+  /** For legs: keep joints inside a walking range and take the current pose as the one to restart from. */
+  guard(limits: Record<string, [number, number]>) {
+    this.js.forEach((j, i) => { for (const [part, [lo, hi]] of Object.entries(limits)) if (j.name.includes(part)) this.ranges[i] = [Math.max(this.ranges[i][0], lo), Math.min(this.ranges[i][1], hi)] })
+    this.home = this.js.map(j => j.q)
+    return this
   }
   /** Tool point and last-link rotation in the base frame. */
   forward() {
@@ -87,6 +98,26 @@ export class Chain {
     this.pos.add(_v.copy(this.tool).applyQuaternion(this.rot))
   }
   solve(target: THREE.Vector3, rot: THREE.Quaternion, iterations = 4) {
+    this.iterate(target, rot, iterations)
+    if (this.home) {
+      // A jump of the target can leave the solver in a twisted pose; start again from the standing one.
+      const miss = () => { this.forward(); return this.pos.distanceTo(target) }
+      let before = miss()
+      // Large steps between frames need more iterations.
+      for (let k = 0; k < 3 && before > 0.006; k++) { this.iterate(target, rot, 4); before = miss() }
+      if (before > 0.015) {
+        const kept = this.js.map(j => j.q)
+        this.js.forEach((j, i) => { j.q = this.home![i] })
+        this.iterate(target, rot, 16)
+        const again = miss()
+        if (again > before) this.js.forEach((j, i) => { j.q = kept[i] })
+        else before = again
+      }
+      this.error = before
+    }
+    for (const j of this.js) this.robot.set(j.name, j.q)
+  }
+  private iterate(target: THREE.Vector3, rot: THREE.Quaternion, iterations: number) {
     const n = this.js.length, J: number[][] = Array.from({ length: 6 }, () => new Array<number>(n).fill(0)), e = new Array<number>(6).fill(0)
     for (let it = 0; it < iterations; it++) {
       this.forward()
@@ -112,11 +143,9 @@ export class Chain {
         let d = 0
         for (let r = 0; r < 6; r++) d += J[r][i] * A[r][6] / A[r][r]
         const j = this.js[i]
-        j.q = THREE.MathUtils.clamp(j.q + THREE.MathUtils.clamp(d, -0.35, 0.35), j.range?.[0] ?? -9, j.range?.[1] ?? 9)
+        j.q = THREE.MathUtils.clamp(j.q + THREE.MathUtils.clamp(d, -0.35, 0.35), ...this.ranges[i])
       }
     }
-    for (const j of this.js) this.robot.set(j.name, j.q)
-    return e[0] ** 2 + e[1] ** 2 + e[2] ** 2
   }
 }
 const _w = new THREE.Vector3()

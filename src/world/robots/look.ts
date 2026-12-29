@@ -1,4 +1,4 @@
-// Realistic lab materials: painted plastic, polished concrete, dark panels, LED-tube reflections.
+// Realistic lab materials: painted plastic, polished concrete, white panels, LED-tube reflections.
 import * as THREE from 'three'
 import { rng, withWorldShader } from '../kit'
 
@@ -13,16 +13,16 @@ export function robotPaint(name: string): THREE.Material {
 /** SO-101 is usually printed; a dark body with one signal colour reads better on the bench. */
 export const armPaint = (name: string) => robotPaint(name === 'c_ff_d1_1e' ? 'c_f0_8a_1e' : name)
 
-/** Image-based light: a dark hall with rows of LED tubes, so shells get long, readable highlights. */
+/** Image-based light: a white room with rows of LED tubes, so shells get long, readable highlights. */
 export function labEnvironment(renderer: THREE.WebGLRenderer) {
   const s = new THREE.Scene(), glow = (v: number, tint = '#ffffff') => new THREE.MeshBasicMaterial({ color: new THREE.Color(tint).multiplyScalar(v) })
-  s.add(new THREE.Mesh(new THREE.BoxGeometry(16, 7, 16), new THREE.MeshBasicMaterial({ color: '#2b2f35', side: THREE.BackSide })))
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshBasicMaterial({ color: '#4b4d4f' }))
+  s.add(new THREE.Mesh(new THREE.BoxGeometry(16, 7, 16), new THREE.MeshBasicMaterial({ color: '#c9d2d9', side: THREE.BackSide })))
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshBasicMaterial({ color: '#a9adb0' }))
   floor.rotation.x = -Math.PI / 2
   floor.position.y = -3.4
   s.add(floor)
-  for (const x of [-4.5, -1.5, 1.5, 4.5]) { const t = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 12), glow(13, '#fff8ee')); t.position.set(x, 3.3, 0); s.add(t) }
-  const side = new THREE.Mesh(new THREE.BoxGeometry(0.05, 3, 7), glow(0.8, '#cfe0ff'))
+  for (const x of [-4.5, -1.5, 1.5, 4.5]) { const t = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 12), glow(9, '#fffaf2')); t.position.set(x, 3.3, 0); s.add(t) }
+  const side = new THREE.Mesh(new THREE.BoxGeometry(0.05, 3, 7), glow(3, '#cfe4ff'))
   side.position.set(-7.8, 0.6, 0)
   s.add(side)
   const gen = new THREE.PMREMGenerator(renderer), map = gen.fromScene(s, 0.02).texture
@@ -53,5 +53,5 @@ function noiseCanvas(size: number, base: number, marks: number, seed: number, am
 }
 export function concreteMaterial(repeat: number) {
   const tex = (c: HTMLCanvasElement, srgb: boolean) => { const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat); t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t }
-  return withWorldShader(new THREE.MeshStandardMaterial({ map: tex(noiseCanvas(1024, 150, 420, 3, 0.03), true), roughnessMap: tex(noiseCanvas(512, 122, 260, 9, 0.11), false), color: '#a9adb0', roughness: 1, metalness: 0 }), 0)
+  return withWorldShader(new THREE.MeshStandardMaterial({ map: tex(noiseCanvas(1024, 232, 260, 3, 0.012), true), roughnessMap: tex(noiseCanvas(512, 122, 260, 9, 0.11), false), color: '#d0d4d5', roughness: 0.75, metalness: 0 }), 0)
 }
