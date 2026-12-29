@@ -32,9 +32,9 @@ const publicationMdsZh = import.meta.glob('/content/zh/publications/*.md', { eag
 const aboutMdZh = import.meta.glob('/content/zh/about.md', { eager: true }) as Record<string, { default: Record<string, unknown> }>
 
 function collectMd(modules: Record<string, { default: Record<string, unknown> }>): Record<string, unknown>[] {
-  return Object.values(modules).filter(m => !m.default.hidden).map(m => {
+  return Object.entries(modules).filter(([, m]) => !m.default.hidden).map(([path, m]) => {
     const { body, ...frontmatter } = m.default
-    return { ...frontmatter, _body: body }
+    return { slug: path.split('/').pop()!.replace(/\.md$/, ''), ...frontmatter, _body: body }
   })
 }
 

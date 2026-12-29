@@ -14,6 +14,7 @@ import GuideLanding from '../../components/GuideLanding'
 import GuideDocs from '../../components/GuideDocs'
 
 import Navbar from '../../components/Navbar'
+import WorldHero from '../../components/world/WorldHero'
 import HeroSection from '../../components/about/HeroSection'
 import Footer from '../../components/about/Footer'
 import NewsTimeline from '../../components/about/NewsTimeline'
@@ -45,6 +46,7 @@ const terminalTemplate: TemplateConfig = {
   },
   slots: {
     navbar: Navbar,
+    world: WorldHero,
     hero: HeroSection,
     footer: Footer,
     newsDisplay: NewsTimeline,

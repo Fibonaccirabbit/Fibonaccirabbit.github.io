@@ -27,6 +27,7 @@ function About() {
     })
   }, [news])
 
+  const World = useSlot('world')
   const HeroSection = useSlot('hero')
   const NewsDisplay = useSlot('newsDisplay')
   const Footer = useSlot('footer')
@@ -43,6 +44,8 @@ function About() {
   const renderSection = (sectionId: string, index: number) => {
     const key = `${sectionId}-${index}`
     switch (sectionId as SlotName) {
+      case 'world':
+        return <World key={key} />
       case 'hero':
         return (
           <HeroSection

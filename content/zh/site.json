@@ -1,7 +1,7 @@
 {
   "template": "terminal",
   "components": {},
-  "sections": ["hero", "bio", "newsDisplay", "selectedPublications", "journey", "skills", "accomplishments", "contact", "footer"],
+  "sections": ["world", "hero", "bio", "newsDisplay", "selectedPublications", "journey", "skills", "accomplishments", "contact", "footer"],
   "name": {
     "full": "Zhanjiang Yang", "first": "Zhanjiang", "nickname": "Zhanjiang", "last": "Yang", "display": "杨湛江",
     "authorVariants": ["Zhanjiang Yang", "Z. Yang"]

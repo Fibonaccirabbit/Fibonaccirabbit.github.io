@@ -13,6 +13,8 @@ import type { NewsItem } from '../types'
 
 /* ── Slot prop interfaces ──────────────────────────────────── */
 
+export interface WorldSlotProps {}
+
 export interface NavbarSlotProps {
   children?: React.ReactNode
 }
@@ -47,6 +49,7 @@ export interface ContactSlotProps {}
 
 export interface ComponentSlots {
   navbar: React.ComponentType<NavbarSlotProps>
+  world: React.ComponentType<WorldSlotProps>
   hero: React.ComponentType<HeroSlotProps>
   footer: React.ComponentType<FooterSlotProps>
   newsDisplay: React.ComponentType<NewsDisplaySlotProps>
@@ -84,7 +87,7 @@ export const DEFAULT_SECTIONS: SlotName[] = [
 
 /** Sections that are rendered as home page sections (not layout-level) */
 export const SECTION_SLOTS: SlotName[] = [
-  'hero', 'bio', 'skills', 'newsDisplay', 'selectedPublications',
+  'world', 'hero', 'bio', 'skills', 'newsDisplay', 'selectedPublications',
   'journey', 'mentorship', 'talks', 'teaching', 'accomplishments',
   'contact', 'footer',
 ]

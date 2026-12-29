@@ -1,0 +1,234 @@
+// Plays the 3D town in real Chrome: walking, buildings, arm, cart, robot vision, fallbacks.
+// Scenarios are independent and run side by side; frame rate is measured alone at the end.
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const origin = (process.env.SITE_URL || 'http://127.0.0.1:5173').replace(/\/$/, '')
+const shots = process.env.SHOTS
+if (shots) mkdirSync(shots, { recursive: true })
+const args = ['--use-angle=metal', '--ignore-gpu-blocklist']
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args })
+const DESKTOP = { viewport: { width: 1440, height: 900 } }
+const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }
+
+async function open(options, { lang = 'en', path = '/?debug3d', ready = true, from = browser } = {}) {
+  const context = await from.newContext(options)
+  await context.addInitScript(l => localStorage.setItem('termhubLanguage', l), lang)
+  const page = await context.newPage(), errors = [], requests = []
+  page.setDefaultTimeout(8000)
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
+  page.on('request', r => requests.push(r.url()))
+  await page.goto(origin + path)
+  if (ready) await page.waitForSelector('.rw-ready', { timeout: 20000 })
+  const world = expression => page.evaluate(`(w => ${expression})(window.__world)`)
+  const at = what => page.evaluate(w => window.__world.screenOf(w), what)
+  const shot = name => shots && page.screenshot({ path: `${shots}/${name}.png` })
+  return { page, errors, requests, world, at, shot, done: async () => { assert.deepEqual(errors, [], 'no console errors'); await context.close() } }
+}
+const wait = (page, ms) => page.waitForTimeout(ms)
+
+const scenarios = {
+  'guide walks to a clicked building and introduces it': async () => {
+    const s = await open(DESKTOP)
+    await wait(s.page, 1700)
+    await s.shot('01-desktop-overview')
+    const start = await s.world('({ ...w.guide.pos })'), p = await s.at('devices')
+    await s.page.mouse.click(p.x, p.y)
+    await wait(s.page, 1500)
+    assert.ok(await s.world('w.guide.moving'), 'the guide walks by itself')
+    await s.shot('02-desktop-walking')
+    await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
+    const end = await s.world('({ ...w.guide.pos })')
+    assert.ok(Math.hypot(end.x - 4.4, end.z + 4.3) < 0.5, 'the guide stands at the door')
+    assert.ok(Math.hypot(end.x - start.x, end.z - start.z) > 3)
+    assert.ok((await s.page.locator('.rw-card').innerText()).includes('OpenHarmony Medical Delivery Robot'))
+    await wait(s.page, 1300)
+    await s.shot('03-desktop-card')
+    await s.page.keyboard.press('Escape')
+    await s.page.waitForSelector('.rw-card', { state: 'detached' })
+    await s.done()
+  },
+  'uphill: the guide and the quadruped reach the terrace': async () => {
+    const s = await open(DESKTOP)
+    await s.page.locator('[data-label=navigation]').click()
+    await s.page.waitForSelector('.rw-card[data-place=navigation]', { timeout: 25000 })
+    await wait(s.page, 1800)
+    assert.ok(await s.world('w.guide.root.children[0].position.y > 1.6'), 'the guide is on the raised terrace')
+    assert.ok(await s.world('w.dog.root.children[0].position.y > 1.1'), 'the quadruped followed')
+    await s.shot('04-desktop-terrace')
+    await s.done()
+  },
+  'arm returns a dragged block': async () => {
+    const s = await open(DESKTOP)
+    await s.page.locator('[data-label=arm-bench]').click()
+    await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
+    await wait(s.page, 1500)
+    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 14000 })
+    const n = await s.world('w.arm.placed'), a = await s.at('block:1'), b = await s.at('bench:0.7,0.05')
+    await s.page.mouse.move(a.x, a.y)
+    await s.page.mouse.down()
+    await s.page.mouse.move(b.x, b.y, { steps: 10 })
+    await s.page.mouse.up()
+    await wait(s.page, 450)
+    assert.ok(await s.world('w.arm.blocks[1].pos.x > 0.4'), 'the block was moved by the mouse')
+    await s.page.waitForFunction(() => window.__world.arm.blocks[1].held, null, { polling: 30 })
+    await wait(s.page, 700)
+    await s.shot('05-desktop-arm-carrying')
+    await s.page.waitForFunction(k => window.__world.arm.placed > k, n, { timeout: 12000 })
+    assert.ok(await s.world('Math.hypot(w.arm.blocks[1].pos.x - w.arm.blocks[1].home.x, w.arm.blocks[1].pos.z - w.arm.blocks[1].home.z) < 0.05'), 'the block is home')
+    await s.done()
+  },
+  'cart drives around a box': async () => {
+    const s = await open(DESKTOP)
+    await s.page.waitForFunction(() => { const c = window.__world.cart; return c.state === 'drive' && c.cursor && c.cursor.done > 1.2 && c.cursor.total - c.cursor.done > 5.5 }, null, { timeout: 25000, polling: 30 })
+    const goal = await s.world('w.cart.target'), before = await s.world('w.cart.replans'), p = await s.at('cart')
+    await s.page.mouse.click(p.x, p.y)
+    await s.page.getByRole('button', { name: 'Put a box in its way' }).click()
+    let gap = Infinity, shot = false, stopped = false
+    for (let i = 0; i < 90 && !stopped; i++) {
+      const v = await s.world('({ gap: Math.min(...w.crates.map(c => Math.hypot(c.pos.x - w.cart.pos.x, c.pos.z - w.cart.pos.z))), docked: w.cart.state === "dock" })')
+      gap = Math.min(gap, v.gap)
+      if (!shot && i > 6) { shot = true; await s.shot('06-desktop-cart-detour') }
+      stopped = v.docked
+      await wait(s.page, 130)
+    }
+    assert.ok(await s.world('w.cart.replans') > before, 'the cart planned again')
+    assert.ok(stopped && await s.world('w.cart.target') === goal, 'it still reached its stop')
+    assert.ok(gap > 0.75, `it never touched a box (closest ${gap.toFixed(2)})`)
+    await s.done()
+  },
+  'robot vision: Space, layers, imagined futures': async () => {
+    const s = await open(DESKTOP)
+    await wait(s.page, 800)
+    await s.page.keyboard.press('Space')
+    await wait(s.page, 3200)
+    assert.equal(await s.world('w.vision'), true)
+    assert.equal(await s.page.locator('.rw-layers button').count(), 5)
+    await s.shot('07-desktop-vision')
+    const p = await s.at('experience')
+    await s.page.mouse.click(p.x, p.y)
+    await wait(s.page, 1250)
+    await s.shot('08-desktop-vision-futures')
+    await s.page.locator('[data-layer=lidar]').click()
+    assert.equal(await s.world('w.layers.lidar'), false)
+    await wait(s.page, 100)
+    await s.page.keyboard.press('Space')
+    await wait(s.page, 700)
+    assert.equal(await s.world('w.vision'), false)
+    await s.done()
+  },
+  'phone: tap, pinch, drag, vision': async () => {
+    const s = await open(PHONE, { lang: 'zh' })
+    await wait(s.page, 1500)
+    await s.shot('09-mobile-overview')
+    const cdp = await s.page.context().newCDPSession(s.page), before = await s.world('w.rig.goal.dist')
+    const touch = (type, ...points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) })
+    await touch('touchStart', [170, 520], [230, 520])
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [170 - i * 7, 520], [230 + i * 7, 520])
+    await touch('touchEnd')
+    assert.ok(await s.world('w.rig.goal.dist') < before * 0.8, 'pinch zooms in')
+    await s.page.locator('.rw-tools button').nth(2).tap()
+    await wait(s.page, 1500)
+    // A finger on a block moves the block, not the page.
+    const a = await s.at('block:0'), b = await s.at('bench:-0.5,0.05')
+    await touch('touchStart', [a.x, a.y])
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8])
+    await touch('touchEnd')
+    await wait(s.page, 300)
+    assert.ok(await s.world('w.arm.blocks[0].pos.z < 0.5'), 'the block follows the finger')
+    assert.equal(await s.page.evaluate(() => scrollY), 0)
+    const p = await s.at('devices')
+    await s.page.touchscreen.tap(p.x, p.y)
+    await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
+    assert.ok((await s.page.locator('.rw-card').innerText()).includes('药物配送机器人'))
+    await wait(s.page, 1300)
+    await s.shot('10-mobile-card')
+    await s.page.locator('.rw-card .rw-icon').tap()
+    await s.page.locator('.rw-eye').tap()
+    await wait(s.page, 3200)
+    await s.shot('11-mobile-vision')
+    assert.equal(await s.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+    await s.done()
+  },
+  'reduced motion gets a still page with the same cards': async () => {
+    const s = await open({ ...DESKTOP, reducedMotion: 'reduce' }, { ready: false })
+    await s.page.waitForSelector('[data-mode=still]')
+    await s.page.getByRole('button', { name: 'Perception' }).click()
+    assert.ok((await s.page.locator('.rw-card').innerText()).includes('MCGA'))
+    await s.shot('12-still-reduced-motion')
+    assert.equal(await s.page.locator('canvas').count(), 0)
+    assert.equal(s.requests.some(u => /WorldStage|three/.test(u)), false, 'no 3D code is fetched')
+    await s.done()
+  },
+  'no WebGL falls back': async () => {
+    const plain = await chromium.launch({ channel: 'chrome', headless: true, args: ['--disable-gpu', '--disable-software-rasterizer', '--disable-3d-apis'] })
+    const s = await open(PHONE, { ready: false, from: plain })
+    await s.page.waitForSelector('[data-mode=still]')
+    await s.shot('13-still-no-webgl-mobile')
+    await s.done()
+    await plain.close()
+  },
+  'content: MAPF-World stays in the list but not in the town; languages switch': async () => {
+    const s = await open(DESKTOP)
+    for (const id of ['papers', 'about', 'blog']) {
+      await s.page.locator(`[data-label=${id}]`).click({ force: true }) // labels glide with the camera
+      await s.page.getByRole('button', { name: 'Show now' }).click()
+      const text = await s.page.locator('.rw-card').innerText()
+      assert.equal(/MAPF/i.test(text), false, `${id} must not mention MAPF-World`)
+      if (id === 'papers') assert.ok(text.includes('EnvPilot'), 'unassigned papers land on the notice board')
+    }
+    await s.page.getByRole('button', { name: 'Switch language' }).click()
+    assert.ok((await s.page.locator('.rw-card h2').innerText()).includes('博客'))
+    assert.ok((await s.page.locator('.rw-name').innerText()).includes('杨湛江'))
+    await wait(s.page, 900)
+    await s.shot('14-desktop-zh')
+    await s.page.keyboard.press('Escape')
+    await s.page.locator('.rw-scroll').click()
+    await wait(s.page, 1200)
+    assert.equal(await s.world('w.stats().running'), false, 'rendering pauses once the town is off screen')
+    await s.shot('15-regular-homepage-below')
+    await s.page.evaluate(() => scrollTo(0, 0))
+    await wait(s.page, 700)
+    assert.equal(await s.world('w.stats().running'), true, 'and resumes when it is back')
+    await s.page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); document.dispatchEvent(new Event('visibilitychange')) })
+    await wait(s.page, 200)
+    assert.equal(await s.world('w.stats().running'), false, 'rendering pauses in a hidden tab')
+    await s.page.goto(`${origin}/publications`)
+    await s.page.waitForSelector('[data-publication-id="mapf-world-ral-2026"]')
+    await s.done()
+  },
+  'other pages do not load the 3D chunk': async () => {
+    for (const path of ['/publications', '/articles', '/experience', '/projects']) {
+      const s = await open(DESKTOP, { path, ready: false })
+      await s.page.waitForSelector('nav')
+      await wait(s.page, 1200)
+      assert.equal(s.requests.some(u => /WorldStage|three/.test(u)), false, `${path} fetched 3D code`)
+      await s.done()
+    }
+  },
+}
+
+const only = process.argv.slice(2), failures = []
+const queue = Object.entries(scenarios).filter(([name]) => !only.length || only.some(o => name.includes(o)))
+// A few at a time keeps the GPU from being the thing under test.
+await Promise.all(Array.from({ length: 4 }, async () => {
+  for (let job = queue.shift(); job; job = queue.shift()) {
+    try { await job[1](); console.log(`ok    ${job[0]}`) } catch (e) { failures.push(job[0]); console.log(`FAIL  ${job[0]}\n      ${e.message.split('\n').slice(0, 6).join('\n      ')}`) }
+  }
+}))
+
+if (!only.length) for (const [name, options, throttle] of [['desktop 1440x900 @1x', DESKTOP, 1], ['desktop 1440x900 @2x', { ...DESKTOP, deviceScaleFactor: 2 }, 1], ['phone 390x844 @3x', PHONE, 1], ['phone 390x844 @3x, CPU slowed 4x', PHONE, 4]]) {
+  const s = await open(options)
+  if (throttle > 1) await (await s.page.context().newCDPSession(s.page)).send('Emulation.setCPUThrottlingRate', { rate: throttle })
+  const read = async () => { await s.world('w.resetStats()'); await wait(s.page, 2500); const v = await s.world('w.stats()'); return `${v.fps.toFixed(1)} fps (p95 ${v.p95ms.toFixed(1)} ms, script ${v.cpuMs.toFixed(2)} ms, tier ${v.tier}, dpr ${v.dpr})` }
+  await wait(s.page, 800)
+  const normal = await read()
+  await s.world('w.setVision(true)')
+  await wait(s.page, 1800)
+  console.log(`fps   ${name}: ${normal}; robot vision ${await read()}`)
+  await s.done()
+}
+await browser.close()
+if (failures.length) { console.log(`${failures.length} failed`); process.exit(1) }

@@ -117,6 +117,8 @@ export interface ProjectLink {
 }
 
 export interface ProjectItem {
+  /** File name without extension; articles override it in frontmatter. */
+  slug?: string
   title: string
   summary: string
   link?: string

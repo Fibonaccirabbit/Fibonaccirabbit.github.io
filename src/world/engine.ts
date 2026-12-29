@@ -1,0 +1,903 @@
+// Runs the miniature robot town. No React and no site content in here: the page passes in
+// place ids and listens to events.
+import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { box, C, clamp, damp, dist2, Kit, materials, visionUniforms, withWorldShader, type P2 } from './kit'
+import { BOARD, heightAt, NavGrid, PathCursor, type PlanOptions, type Solid } from './nav'
+import { ArmBench, BENCH, type Block } from './arm'
+import { Cart, type Circle } from './cart'
+import { Dog, DOG_K, type Trick } from './dog'
+import { GUIDE_K, Humanoid, LOOK_CAMERA } from './humanoid'
+import { Post } from './post'
+import { Rig } from './rig'
+import { buildTown, FLOWERS, PANELS, PLAZA, type PlacedBuilding, type TownPlace } from './town'
+import { CLASS_COLORS, Futures, Lidar, LAYERS, Lines, Ribbon, type Layer } from './vision'
+
+export type Speaker = 'guide' | 'dog' | 'cart'
+export type WorldEvent =
+  | { type: 'ready' }
+  | { type: 'say'; who: Speaker; key: string | null; place?: string }
+  | { type: 'going'; place: string }
+  | { type: 'arrive'; place: string }
+  | { type: 'hover'; place: string | null }
+  | { type: 'tap'; what: 'cart' | 'dog' | 'guide' | 'arm' | 'ground' }
+  | { type: 'placed'; count: number }
+  | { type: 'crates'; away: number }
+  | { type: 'close'; on: boolean }
+  | { type: 'lost' }
+type Script = Generator<undefined, void, number>
+type Target = { kind: 'place'; id: string } | { kind: 'arm' } | { kind: 'guide' } | { kind: 'dog' } | { kind: 'cart' } | { kind: 'ground'; p: P2 } | { kind: 'block'; b: Block } | { kind: 'crate'; c: Crate }
+interface Crate { mesh: THREE.Group; pos: THREE.Vector3; home: P2; held: boolean; dragged: boolean; since: number; vy: number }
+
+/** Destination id of the workbench; the page treats it like any other place. */
+export const ARM_PLACE = 'arm-bench'
+const CRATE = 0.58, CRATE_R = 0.4
+const CRATE_HOMES: P2[] = [{ x: 4.6, z: 0.75 }, { x: 5.35, z: 0.95 }, { x: 4.95, z: 1.6 }]
+
+const TIERS = [
+  { dpr: 1.2, shadow: 1024, post: false, rays: 90, cloud: 4500 },
+  { dpr: 1.6, shadow: 2048, post: false, rays: 150, cloud: 9000 },
+  { dpr: 2, shadow: 2048, post: true, rays: 220, cloud: 14000 },
+]
+
+export class World {
+  readonly canvas: HTMLCanvasElement
+  readonly rig = new Rig()
+  readonly guide = new Humanoid()
+  readonly dog = new Dog()
+  readonly cart = new Cart()
+  readonly arm = new ArmBench()
+  readonly crates: Crate[] = []
+  vision = false
+  layers: Record<Layer, boolean> = Object.fromEntries(LAYERS.map(l => [l, true])) as Record<Layer, boolean>
+  tier: number
+  /** Element framing the head-camera inset; null hides it. */
+  pip: HTMLElement | null = null
+  detectionNames: Record<string, string> = {}
+  private renderer: THREE.WebGLRenderer
+  private scene = new THREE.Scene()
+  private post: Post | null = null
+  private sun = new THREE.DirectionalLight('#fff0da', 2.75)
+  private nav: NavGrid
+  private solids: Solid[]
+  private buildings: PlacedBuilding[]
+  private lines = new Lines(900)
+  private lidar: Lidar
+  private planLine = new Ribbon('#ffb27a', 0.13, true)
+  private cartLine = new Ribbon('#ffd166', 0.13, true)
+  private futures: Futures
+  private steps: THREE.Mesh[] = []
+  private ring: THREE.Mesh
+  private headCam = new THREE.PerspectiveCamera(74, 1.6, 0.12, 60)
+  private anchors = new Map<string, HTMLElement>()
+  private raf = 0
+  private last = 0
+  private time = 0
+  private running = false
+  private size = { w: 1, h: 1 }
+  private script: Script
+  private current: string | null = null
+  private carried: Crate | null = null
+  private dogTimer = 0
+  private dogIdle = 0
+  private visionT = 0
+  private hover: Target | null = null
+  private pointers = new Map<number, { x: number; y: number }>()
+  private press: { x: number; y: number; t: number; moved: boolean; id: number } | null = null
+  private drag: { target: Target & { kind: 'block' | 'crate' }; id: number } | null = null
+  private pinch = 0
+  private frames: number[] = []
+  private cpu: number[] = []
+  private slow = 0
+  private grace = 2.5
+  private expanded = false
+  private cleanup: (() => void)[] = []
+  private env: THREE.Texture
+  private forcedTier = false
+
+  constructor(private container: HTMLElement, places: TownPlace[], private emit: (e: WorldEvent) => void, tier?: number) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    this.canvas = this.renderer.domElement
+    const gl = this.renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info')
+    const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : ''
+    const small = matchMedia('(pointer: coarse)').matches || container.clientWidth < 760
+    this.forcedTier = tier !== undefined
+    this.tier = tier ?? (/swiftshader|llvmpipe|software/i.test(gpu) ? 0 : small ? 1 : 2)
+    this.gpu = gpu
+    Object.assign(this.canvas.style, { display: 'block', width: '100%', height: '100%', touchAction: 'pan-y', outline: 'none' })
+    this.canvas.setAttribute('aria-hidden', 'true')
+    container.appendChild(this.canvas)
+    this.renderer.toneMapping = THREE.NeutralToneMapping
+    this.renderer.toneMappingExposure = 0.92
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFShadowMap
+    visionUniforms.uVOn.value = 0
+    visionUniforms.uVRadius.value = 0
+
+    // Light: one warm window, soft sky fill.
+    const pmrem = new THREE.PMREMGenerator(this.renderer), room = new RoomEnvironment()
+    this.env = pmrem.fromScene(room, 0.05).texture
+    pmrem.dispose()
+    this.scene.environment = this.env
+    this.scene.environmentIntensity = 0.3
+    this.scene.background = new THREE.Color(C.table)
+    this.scene.add(new THREE.HemisphereLight('#eef4ff', '#cfc2ac', 0.78))
+    this.sun.position.set(-13, 21, 9)
+    this.sun.castShadow = true
+    Object.assign(this.sun.shadow.camera, { left: -17, right: 17, top: 15, bottom: -15, near: 4, far: 52 })
+    this.sun.shadow.bias = -0.0004
+    this.sun.shadow.normalBias = 0.035
+    this.sun.shadow.radius = 5
+    this.scene.add(this.sun)
+
+    const root = new THREE.Group()
+    this.scene.add(root)
+    const town = buildTown(root, places)
+    const tableMat = withWorldShader(new THREE.MeshStandardMaterial({ color: C.table, roughness: 0.95 }), 0.22)
+    town.table.material = tableMat
+    town.table.receiveShadow = true
+    root.add(town.table)
+    this.solids = town.solids
+    this.buildings = town.buildings
+    this.nav = new NavGrid(this.solids)
+    root.add(this.guide.root, this.dog.root, this.cart.root, this.arm.root)
+
+    for (const home of CRATE_HOMES) {
+      const k = new Kit().add(box(CRATE - 0.05, CRATE - 0.05, CRATE - 0.05, 0.02), C.woodDark)
+      for (const s of [-1, 1]) for (const v of [-1, 1]) {
+        const e = CRATE / 2 - 0.045
+        k.add(box(CRATE, 0.09, 0.09, 0.015), C.wood, { p: [0, v * e, s * e] }).add(box(0.09, 0.09, CRATE, 0.015), C.wood, { p: [s * e, v * e, 0] }).add(box(0.09, CRATE, 0.09, 0.015), C.wood, { p: [s * e, 0, v * e] })
+      }
+      k.add(box(0.2, 0.2, CRATE + 0.004, 0.01), C.accent).add(box(CRATE + 0.004, 0.2, 0.2, 0.01), C.accent)
+      const mesh = k.build()
+      root.add(mesh)
+      this.crates.push({ mesh, home, pos: new THREE.Vector3(home.x, CRATE / 2, home.z), held: false, dragged: false, since: 0, vy: 0 })
+    }
+
+    // Robot vision.
+    const t = TIERS[this.tier]
+    this.lidar = new Lidar(t.cloud, t.rays)
+    this.futures = new Futures(this.ghostGeometry())
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.accent, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }))
+    this.ring.renderOrder = 4
+    for (let i = 0; i < 2; i++) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.43).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffb27a', transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false }))
+      this.steps.push(m)
+      root.add(m)
+    }
+    root.add(this.lines.mesh, this.lidar.points, this.planLine.mesh, this.cartLine.mesh, this.futures.group, this.ring)
+
+    this.guide.teleport({ x: PLAZA.x + 0.2, z: PLAZA.z + 0.5 }, 0.6)
+    this.dog.teleport({ x: PLAZA.x - 1.0, z: PLAZA.z + 0.9 }, 0.9)
+    this.arm.onPlaced = () => this.emit({ type: 'placed', count: this.arm.placed })
+    this.cart.onReplan = why => { this.say('cart', why === 'box' ? 'detour' : 'yield'); this.planFlash = 3.5 }
+    this.script = this.autonomous(true)
+    this.applyTier()
+    this.listen()
+    this.resize()
+    this.rig.overview(true)
+  }
+  readonly gpu: string
+  private planFlash = 0
+  private near = false
+
+  private ghostGeometry() {
+    this.guide.teleport({ x: 0, z: 0 }, 0)
+    this.guide.update(0.016, new THREE.Vector3(0, 5, 20))
+    this.guide.root.updateMatrixWorld(true)
+    const list: THREE.BufferGeometry[] = []
+    this.guide.root.traverse(o => {
+      if (!(o instanceof THREE.Mesh) || !o.visible) return
+      for (let p = o.parent; p; p = p.parent) if (!p.visible) return
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', o.geometry.attributes.position.clone())
+      list.push(g.applyMatrix4(o.matrixWorld))
+    })
+    const merged = mergeGeometries(list)
+    list.forEach(g => g.dispose())
+    return merged
+  }
+
+  // ── Quality ──
+  private applyTier() {
+    const t = TIERS[this.tier]
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, t.dpr))
+    if (this.sun.shadow.mapSize.x !== t.shadow) { this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; this.sun.shadow.mapSize.set(t.shadow, t.shadow) }
+    this.post?.dispose()
+    this.post = t.post ? new Post() : null
+    this.resize()
+  }
+  private adapt(ms: number) {
+    this.frames.push(ms)
+    if (this.frames.length > 240) this.frames.shift()
+    if (this.grace > 0) { this.grace -= ms / 1000; return }
+    this.slow = clamp(this.slow + (ms > 24 ? ms : -ms * 1.5) / 1000, 0, 3)
+    if (this.slow > 2 && this.tier > 0 && !this.forcedTier) { this.tier--; this.slow = 0; this.grace = 2; this.applyTier() }
+  }
+  resize() {
+    const w = this.container.clientWidth, h = this.container.clientHeight
+    if (!w || !h) return
+    this.size = { w, h }
+    this.renderer.setSize(w, h, false)
+    const pr = this.renderer.getPixelRatio()
+    this.post?.setSize(w, h, pr)
+    this.lidar.uniforms.uSize.value = pr * (w < 760 ? 2.6 : 3.1)
+    this.rig.resize(w, h)
+    if (!this.running) this.frame(0)
+  }
+
+  // ── Lifecycle ──
+  async warmUp() {
+    await this.renderer.compileAsync(this.scene, this.rig.camera).catch(() => undefined)
+    this.frame(0.016)
+    this.emit({ type: 'ready' })
+  }
+  start() {
+    if (this.running) return
+    this.running = true
+    this.last = performance.now()
+    this.grace = Math.max(this.grace, 1)
+    const loop = (now: number) => {
+      if (!this.running) return
+      this.raf = requestAnimationFrame(loop)
+      const ms = now - this.last
+      this.last = now
+      if (ms > 0 && ms < 400) this.adapt(ms)
+      const t0 = performance.now()
+      this.frame(clamp(ms / 1000, 0, 0.05))
+      this.cpu.push(performance.now() - t0)
+      if (this.cpu.length > 240) this.cpu.shift()
+    }
+    this.raf = requestAnimationFrame(loop)
+  }
+  stop() { this.running = false; cancelAnimationFrame(this.raf) }
+  dispose() {
+    this.stop()
+    this.cleanup.forEach(f => f())
+    this.scene.traverse(o => {
+      const m = o as THREE.Mesh
+      m.geometry?.dispose()
+      if (m.material && !Object.values(materials).includes(m.material as THREE.MeshStandardMaterial)) (Array.isArray(m.material) ? m.material : [m.material]).forEach(x => x.dispose())
+    })
+    Object.values(materials).forEach(m => m.dispose())
+    this.post?.dispose()
+    this.env.dispose()
+    this.renderer.dispose()
+    this.renderer.forceContextLoss()
+    this.canvas.remove()
+  }
+
+  // ── Public controls ──
+  setAnchor(id: string, el: HTMLElement | null) { if (el) this.anchors.set(id, el); else this.anchors.delete(id) }
+  setExpanded(on: boolean) { this.expanded = on; this.canvas.style.touchAction = on ? 'none' : 'pan-y' }
+  setVision(on: boolean) { this.vision = on }
+  /** Give the guide a goal; it plans and walks there by itself. */
+  visit(place: string) { this.current = place; this.command(this.visiting(place)) }
+  /** Skip the walk: show the place now, the guide keeps coming. */
+  reveal(place: string) { this.focusPlace(place) }
+  leave() {
+    this.current = null
+    this.rig.overview()
+    this.command(this.autonomous(false))
+  }
+  overview() { this.rig.overview() }
+  zoom(f: number) { this.rig.zoom(f) }
+  trick() { const all: Trick[] = ['jump', 'spin', 'bow', 'paw']; this.dog.play(all[(all.indexOf(this.lastTrick) + 1) % 4]); this.lastTrick = this.dog.trick!; this.say('dog', 'dog') }
+  private lastTrick: Trick = 'paw'
+  /** Drop one of the crates right in front of the rover. */
+  blockCart() {
+    const c = this.crates.filter(x => !x.held && !x.dragged).sort((a, b) => dist2({ x: b.pos.x, z: b.pos.z }, this.cart.pos) - dist2({ x: a.pos.x, z: a.pos.z }, this.cart.pos))[0]
+    if (!c) return
+    const cur = this.cart.cursor, p = cur && cur.total - cur.done > 3.2 ? cur.at(cur.done + 2.1) : { x: this.cart.pos.x + Math.sin(this.cart.yaw) * 2.1, z: this.cart.pos.z + Math.cos(this.cart.yaw) * 2.1 }
+    this.dropCrate(c, p, 2.2)
+  }
+  private say(who: Speaker, key: string | null, place?: string) { this.emit({ type: 'say', who, key, place }) }
+
+  // ── Guide behaviour ──
+  private command(s: Script) {
+    this.guide.setProp('none')
+    this.guide.gesture = 'none'
+    this.guide.crouch = 0
+    this.guide.look = null
+    this.guide.follow(null)
+    this.guide.turnTo = null
+    if (this.carried) { const c = this.carried; c.held = false; this.carried = null; this.dropCrate(c, { x: c.pos.x, z: c.pos.z }, c.pos.y) }
+    this.script = s
+  }
+  private legOptions(ignore?: Crate): PlanOptions {
+    const extra: Circle[] = this.crates.filter(c => c !== ignore && !c.held && !c.dragged).map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R }))
+    if (this.cart.speed < 0.15) extra.push({ ...this.cart.pos, r: 0.62 })
+    return { radius: 0.34, kind: 'legs', extra }
+  }
+  private *wait(s: number): Script { while (s > 0) s -= yield undefined }
+  private *face(yaw: number): Script { this.guide.turnTo = yaw; let t = 0; while (this.guide.turnTo !== null && t < 2) t += yield undefined }
+  private yawTo(p: P2) { return Math.atan2(p.x - this.guide.pos.x, p.z - this.guide.pos.z) }
+
+  private *walk(to: P2, speed: number, ignore?: Crate): Generator<undefined, boolean, number> {
+    const g = this.guide
+    for (let tries = 0; tries < 6; tries++) {
+      const path = this.nav.plan(g.pos, to, this.legOptions(ignore))
+      if (!path) { this.say('guide', 'blocked'); yield* this.wait(1.5); return false }
+      if (dist2(g.pos, path[path.length - 1]) < 0.15) return true
+      g.maxSpeed = speed
+      g.follow(path)
+      let check = 0, replan = false
+      while (g.moving && !replan) {
+        check += yield undefined
+        if (check > 0.35 && g.cursor) {
+          check = 0
+          // The world changed: is the next stretch still free?
+          const o = this.legOptions(ignore), ahead = g.cursor.rest(g.cursor.done + 0.3, 0.2).slice(0, 14)
+          replan = Boolean(o.extra?.some(e => dist2(e, to) > e.r + 0.3 && ahead.some(p => dist2(p, e) < e.r + 0.18)))
+        }
+      }
+      if (!replan) return true
+    }
+    return false
+  }
+
+  private *imagine(to: P2): Script {
+    // Four really planned alternatives: push each route away from the previous one.
+    const paths: P2[][] = [], avoid: NonNullable<PlanOptions['avoid']> = []
+    for (let i = 0; i < 4; i++) {
+      const p = this.nav.plan(this.guide.pos, to, { ...this.legOptions(), avoid: [...avoid] })
+      if (!p || p.length < 2) break
+      paths.push(p)
+      for (const f of [0.3, 0.5, 0.7]) { const q = p[Math.floor((p.length - 1) * f)]; avoid.push({ ...q, r: 2.1, w: 5 }) }
+    }
+    if (!paths.length) return
+    this.futures.show(paths)
+    this.guide.gesture = 'think'
+    this.say('guide', 'imagining')
+    yield* this.wait(this.futures.duration)
+    this.guide.gesture = 'none'
+  }
+
+  private door(place: string): { stand: P2; look: P2; top: number } {
+    if (place === ARM_PLACE) return { stand: { x: BENCH.x - BENCH.w / 2 - 0.62, z: BENCH.z + 0.1 }, look: { x: BENCH.x, z: BENCH.z }, top: 1.4 }
+    const b = this.buildings.find(x => x.id === place)
+    return b ? { stand: b.plot.door, look: b.plot, top: b.top } : { stand: PLAZA, look: PLAZA, top: 1 }
+  }
+  private focusPlace(place: string) {
+    const d = this.door(place), arm = place === ARM_PLACE
+    if (arm) this.rig.focus(new THREE.Vector3(BENCH.x - 0.3, 1.0, BENCH.z), 15, true, 0.42, 0.62)
+    else this.rig.focus(new THREE.Vector3((d.stand.x * 0.9 + d.look.x * 1.1) / 2, heightAt(d.look.x, d.look.z) + 1.05, (d.stand.z * 0.9 + d.look.z * 1.1) / 2), 17, true, 0.5, 0.42)
+  }
+
+  private *visiting(place: string): Script {
+    const g = this.guide, d = this.door(place)
+    this.emit({ type: 'going', place })
+    g.look = LOOK_CAMERA
+    if (this.rig.mode !== 'free') this.rig.mode = 'follow'
+    if (this.vision && this.layers.futures) yield* this.imagine(d.stand)
+    else { this.say('guide', 'going', place); yield* this.wait(0.45) }
+    this.say('guide', 'going', place)
+    g.look = null
+    const ok = yield* this.walk(d.stand, 2.35)
+    const cam = this.rig.camera.position
+    // Stand half towards the visitor, half towards the thing being introduced.
+    const toCam = Math.atan2(cam.x - g.pos.x, cam.z - g.pos.z)
+    yield* this.face(toCam + 0.25)
+    g.look = LOOK_CAMERA
+    g.gesture = 'present'
+    if (ok) this.say('guide', 'here', place)
+    this.focusPlace(place)
+    this.emit({ type: 'arrive', place })
+    yield* this.wait(3.5)
+    if (place === ARM_PLACE) { g.gesture = 'think'; yield* this.face(this.yawTo(BENCH)); g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z) } else g.gesture = 'none'
+    while (this.current === place) yield undefined
+    yield* this.autonomous(false)
+  }
+
+  private *autonomous(first: boolean): Script {
+    const g = this.guide, cam = () => Math.atan2(this.rig.camera.position.x - g.pos.x, this.rig.camera.position.z - g.pos.z)
+    if (first) {
+      yield* this.wait(0.7)
+      yield* this.face(cam())
+      g.look = LOOK_CAMERA
+      g.gesture = 'wave'
+      this.say('guide', 'hello')
+      yield* this.wait(3.2)
+      g.gesture = 'none'
+      yield* this.wait(2.2)
+      this.say('guide', null)
+    } else yield* this.wait(1.2)
+    g.look = null
+    for (let i = first ? 0 : Math.floor(Math.random() * 5); ; i++) {
+      g.look = null
+      const stray = this.crates.find(c => !c.held && !c.dragged && dist2({ x: c.pos.x, z: c.pos.z }, c.home) > 0.7 && this.time - c.since > 24)
+      if (stray) { yield* this.tidy(stray); continue }
+      switch (i % 5) {
+        case 0:
+          if (!(yield* this.walk({ x: FLOWERS.x, z: FLOWERS.z + 0.85 }, 1.3))) break
+          yield* this.face(Math.PI)
+          g.setProp('can'); g.gesture = 'water'; g.look = new THREE.Vector3(FLOWERS.x, 0.2, FLOWERS.z)
+          yield* this.wait(5.5)
+          break
+        case 1:
+          if (!(yield* this.walk({ x: PANELS.x + 0.1, z: PANELS.z + 0.95 }, 1.35))) break
+          yield* this.face(Math.PI)
+          g.setProp('wrench'); g.gesture = 'fix'; g.crouch = 0.25; g.look = new THREE.Vector3(PANELS.x, 0.6, PANELS.z)
+          yield* this.wait(5.5)
+          break
+        case 2:
+          if (!(yield* this.walk({ x: BENCH.x - BENCH.w / 2 - 0.6, z: BENCH.z + 0.2 }, 1.35))) break
+          yield* this.face(this.yawTo(BENCH))
+          g.gesture = 'think'; g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z)
+          yield* this.wait(5)
+          break
+        case 3: {
+          const b = this.buildings[Math.floor(Math.random() * this.buildings.length)]
+          if (!b || !(yield* this.walk(b.plot.door, 1.35))) break
+          yield* this.face(this.yawTo(b.plot))
+          yield* this.wait(2.5)
+          break
+        }
+        default:
+          if (!(yield* this.walk({ x: PLAZA.x + 0.3, z: PLAZA.z + 0.4 }, 1.35))) break
+          yield* this.face(cam())
+          g.look = LOOK_CAMERA; g.gesture = 'wave'
+          yield* this.wait(2.8)
+      }
+      g.gesture = 'none'
+      g.crouch = 0
+      g.setProp('none')
+      yield* this.wait(1.4)
+    }
+  }
+
+  /** Carry a box somebody left behind back to its pile. */
+  private *tidy(c: Crate): Script {
+    const g = this.guide, near = (p: P2) => { const a = Math.atan2(g.pos.x - p.x, g.pos.z - p.z); return { x: p.x + Math.sin(a) * 0.9, z: p.z + Math.cos(a) * 0.9 } }
+    const valid = () => !c.dragged && !c.held
+    this.say('guide', 'tidy')
+    yield* this.walk(near({ x: c.pos.x, z: c.pos.z }), 1.6, undefined)
+    if (!valid() || dist2(g.pos, { x: c.pos.x, z: c.pos.z }) > 1.3) { c.since = this.time; return }
+    yield* this.face(this.yawTo({ x: c.pos.x, z: c.pos.z }))
+    g.look = c.pos
+    g.crouch = 1
+    g.gesture = 'carry'
+    yield* this.wait(0.75)
+    if (!valid()) { g.crouch = 0; g.gesture = 'none'; return }
+    c.held = true
+    this.carried = c
+    yield* this.wait(0.25)
+    g.crouch = 0
+    g.look = null
+    yield* this.wait(0.55)
+    yield* this.walk(near(c.home), 1.25, c)
+    yield* this.face(this.yawTo(c.home))
+    g.crouch = 1
+    yield* this.wait(0.7)
+    c.held = false
+    this.carried = null
+    this.dropCrate(c, c.home, c.pos.y)
+    g.gesture = 'none'
+    yield* this.wait(0.3)
+    g.crouch = 0
+    this.say('guide', null)
+    yield* this.wait(0.8)
+  }
+
+  private updateDog(dt: number) {
+    const d = this.dog, g = this.guide
+    this.dogTimer -= dt
+    const gap = dist2(d.pos, g.pos)
+    if (!d.trick && this.dogTimer <= 0) {
+      this.dogTimer = 0.45
+      if (d.needsPath(g.pos) || (g.moving && gap > 1.3)) {
+        const s = Math.sin(g.yaw), c = Math.cos(g.yaw), to = { x: g.pos.x - s * 1.05 + c * 0.45, z: g.pos.z - c * 1.05 - s * 0.45 }
+        const p = this.nav.plan(d.pos, to, { ...this.legOptions(), radius: 0.42 })
+        if (p && p.length > 1 && dist2(d.pos, p[p.length - 1]) > 0.35) d.cursor = new PathCursor(p)
+        d.sit = false
+      }
+    }
+    if (!d.cursor && !g.moving) this.dogIdle += dt; else this.dogIdle = 0
+    d.sit = this.dogIdle > 1.6 && this.dogIdle % 16 < 12
+    d.lookAt = this.dogIdle > 0.6 ? (this.dogIdle % 9 < 5 ? this.guide.headTop : this.rig.camera.position) : null
+    // Never stand inside somebody, and step aside before the guide arrives.
+    for (const o of [{ x: g.pos.x + g.vel.x * 0.3, z: g.pos.z + g.vel.z * 0.3, r: 1.0 }, { ...this.cart.pos, r: 1.1 }]) {
+      const l = dist2(d.pos, o)
+      if (l >= o.r) continue
+      const away = l > 0.02 ? Math.atan2(d.pos.x - o.x, d.pos.z - o.z) : d.yaw, v = (0.6 + 3.4 * (1 - l / o.r)) * dt
+      for (const turn of [0, 0.8, -0.8, 1.5, -1.5]) {
+        const n = { x: d.pos.x + Math.sin(away + turn) * v, z: d.pos.z + Math.cos(away + turn) * v }
+        if (this.nav.free(n, { radius: 0.24, kind: 'legs' })) { d.pos = n; break }
+      }
+    }
+    d.update(dt, clamp(gap * 0.95, 1.2, 3.4))
+  }
+
+  // ── Crates ──
+  private dropCrate(c: Crate, p: P2, from: number) {
+    const others: Circle[] = [...this.crates.filter(o => o !== c && !o.held).map(o => ({ x: o.pos.x, z: o.pos.z, r: 0.34 })), { ...this.guide.pos, r: 0.25 }, { ...this.dog.pos, r: 0.3 }, { ...this.cart.pos, r: 1.0 }]
+    const home = dist2(p, c.home) < 0.6
+    const q = home ? c.home : this.nav.nearestFree(p, { radius: 0.34, kind: 'legs', extra: others }) ?? c.home
+    c.pos.set(q.x, Math.max(from, heightAt(q.x, q.z) + CRATE / 2), q.z)
+    c.vy = 0
+    c.since = this.time
+    this.emit({ type: 'crates', away: this.crates.filter(x => dist2({ x: x.pos.x, z: x.pos.z }, x.home) > 0.7).length })
+  }
+  private updateCrates(dt: number) {
+    for (const c of this.crates) {
+      if (c.held) { this.guide.carryPoint(c.pos); c.mesh.rotation.y = this.guide.yaw }
+      else if (!c.dragged) {
+        const floor = heightAt(c.pos.x, c.pos.z) + CRATE / 2
+        if (c.pos.y > floor) { c.vy -= 16 * dt; c.pos.y = Math.max(floor, c.pos.y + c.vy * dt); if (c.pos.y === floor && c.vy < -2.2) { c.vy *= -0.22; c.pos.y += 0.001 } }
+      }
+      c.mesh.position.copy(c.pos)
+    }
+  }
+
+  // ── Picking: analytic, against the same simple shapes the LiDAR uses ──
+  private ray = new THREE.Raycaster()
+  private setRay(x: number, y: number) {
+    const r = this.canvas.getBoundingClientRect()
+    this.ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -(y - r.top) / r.height * 2 + 1), this.rig.camera)
+  }
+  private onPlane(y: number) { return this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -y), new THREE.Vector3()) }
+  private sphere(c: THREE.Vector3, r: number) { const p = this.ray.ray.intersectSphere(new THREE.Sphere(c, r), new THREE.Vector3()); return p ? p.distanceTo(this.ray.ray.origin) : Infinity }
+  private aabb(min: THREE.Vector3, max: THREE.Vector3) { const p = this.ray.ray.intersectBox(new THREE.Box3(min, max), new THREE.Vector3()); return p ? p.distanceTo(this.ray.ray.origin) : Infinity }
+
+  private pick(x: number, y: number, touch: boolean): Target | null {
+    this.setRay(x, y)
+    const pad = (touch ? 14 : 4) * this.rig.unitsPerPixel
+    let best: Target | null = null, bd = Infinity
+    const offer = (d: number, t: Target) => { if (d < bd) { bd = d; best = t } }
+    const v = (a: number, b: number, c: number) => new THREE.Vector3(a, b, c)
+    for (const b of this.arm.blocks) if (!b.held) offer(this.sphere(v(BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z), 0.22 + pad * 0.8) - 1.5, { kind: 'block', b })
+    for (const c of this.crates) if (!c.held) offer(this.sphere(c.pos, 0.36 + pad * 0.6) - 1, { kind: 'crate', c })
+    const g = this.guide.pos, gy = heightAt(g.x, g.z), d = this.dog.pos, c = this.cart.pos, cy = this.cart.root.position.y
+    offer(this.aabb(v(g.x - 0.35 - pad, gy, g.z - 0.35 - pad), v(g.x + 0.35 + pad, gy + 2.6, g.z + 0.35 + pad)) - 0.8, { kind: 'guide' })
+    offer(this.sphere(v(d.x, heightAt(d.x, d.z) + 0.45, d.z), 0.5 + pad) - 0.8, { kind: 'dog' })
+    offer(this.sphere(v(c.x, cy + 0.45, c.z), 0.62 + pad) - 0.8, { kind: 'cart' })
+    offer(this.aabb(v(BENCH.x - BENCH.w / 2, 0, BENCH.z - BENCH.d / 2), v(BENCH.x + BENCH.w / 2, 0.95, BENCH.z + BENCH.d / 2)), { kind: 'arm' })
+    offer(this.aabb(v(BENCH.x - 0.5, 0.9, BENCH.z - 1.1), v(BENCH.x + 0.5, 2.6, BENCH.z + 0.3)), { kind: 'arm' })
+    for (const b of this.buildings) {
+      const r = Math.max(b.group.userData.r ?? 1.1, 0.8)
+      offer(this.aabb(v(b.plot.x - r, heightAt(b.plot.x, b.plot.z), b.plot.z - r * 0.9), v(b.plot.x + r, b.top, b.plot.z + r * 0.9)), { kind: 'place', id: b.id })
+    }
+    const top = this.onPlane(1), flat = this.onPlane(0)
+    if (top && heightAt(top.x, top.z) > 0.98) offer(top.distanceTo(this.ray.ray.origin), { kind: 'ground', p: { x: top.x, z: top.z } })
+    else if (flat && Math.abs(flat.x) < BOARD.hx && Math.abs(flat.z) < BOARD.hz) offer(flat.distanceTo(this.ray.ray.origin), { kind: 'ground', p: { x: flat.x, z: flat.z } })
+    return best
+  }
+
+  private tap(x: number, y: number, touch: boolean) {
+    const t = this.pick(x, y, touch)
+    if (!t) return
+    if (t.kind === 'place') this.visit(t.id)
+    else if (t.kind === 'arm' || t.kind === 'block') this.visit(ARM_PLACE)
+    else if (t.kind === 'dog') { this.trick(); this.emit({ type: 'tap', what: 'dog' }) }
+    else if (t.kind === 'cart') this.emit({ type: 'tap', what: 'cart' })
+    else if (t.kind === 'guide') {
+      this.emit({ type: 'tap', what: 'guide' })
+      if (this.current === null) this.command(this.greet())
+    } else if (t.kind === 'ground' && this.current === null) { this.emit({ type: 'tap', what: 'ground' }); this.command(this.goThere(t.p)) }
+  }
+  private *greet(): Script {
+    const g = this.guide
+    yield* this.face(Math.atan2(this.rig.camera.position.x - g.pos.x, this.rig.camera.position.z - g.pos.z))
+    g.look = LOOK_CAMERA
+    g.gesture = Math.random() > 0.5 ? 'cheer' : 'wave'
+    this.say('guide', 'hello')
+    yield* this.wait(2.8)
+    g.gesture = 'none'
+    yield* this.wait(1.5)
+    this.say('guide', null)
+    yield* this.autonomous(false)
+  }
+  private *goThere(p: P2): Script {
+    this.guide.look = LOOK_CAMERA
+    if (this.vision && this.layers.futures) yield* this.imagine(p)
+    else yield* this.wait(0.3)
+    this.guide.look = null
+    this.say('guide', 'onmyway')
+    yield* this.walk(p, 2.1)
+    this.guide.look = LOOK_CAMERA
+    this.say('guide', 'arrived')
+    yield* this.wait(3)
+    this.say('guide', null)
+    yield* this.autonomous(false)
+  }
+
+  // ── Input ──
+  private listen() {
+    const c = this.canvas, on = <K extends keyof HTMLElementEventMap>(k: K, f: (e: HTMLElementEventMap[K]) => void, o?: AddEventListenerOptions) => { c.addEventListener(k, f, o); this.cleanup.push(() => c.removeEventListener(k, f, o)) }
+    const lost = (e: Event) => { e.preventDefault(); this.stop(); this.emit({ type: 'lost' }) }
+    c.addEventListener('webglcontextlost', lost)
+    this.cleanup.push(() => c.removeEventListener('webglcontextlost', lost))
+    on('contextmenu', e => e.preventDefault())
+    // Stop the page from scrolling only when a finger lands on something draggable.
+    on('touchstart', e => {
+      if (e.touches.length > 1) { e.preventDefault(); return }
+      const t = this.pick(e.touches[0].clientX, e.touches[0].clientY, true)
+      if (t && (t.kind === 'block' || t.kind === 'crate')) e.preventDefault()
+    }, { passive: false })
+    on('pointerdown', e => {
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      try { c.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
+      if (this.pointers.size === 2) {
+        this.cancelDrag()
+        this.press = null
+        const [a, b] = [...this.pointers.values()]
+        this.pinch = Math.hypot(a.x - b.x, a.y - b.y)
+        return
+      }
+      this.press = { x: e.clientX, y: e.clientY, t: performance.now(), moved: false, id: e.pointerId }
+      const t = e.button === 0 ? this.pick(e.clientX, e.clientY, e.pointerType === 'touch') : null
+      if (t && (t.kind === 'block' || t.kind === 'crate')) this.drag = { target: t as Target & { kind: 'block' | 'crate' }, id: e.pointerId }
+    })
+    on('pointermove', e => {
+      const prev = this.pointers.get(e.pointerId)
+      if (!prev) { if (e.pointerType === 'mouse') this.setHover(this.pick(e.clientX, e.clientY, false)); return }
+      const dx = e.clientX - prev.x, dy = e.clientY - prev.y
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y)
+        if (this.pinch > 0 && d > 0) this.rig.zoom(this.pinch / d)
+        this.pinch = d
+        this.rig.pan(dx / 2, dy / 2)
+        return
+      }
+      if (!this.press) return
+      if (!this.press.moved && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) < (e.pointerType === 'touch' ? 9 : 5)) return
+      this.press.moved = true
+      if (this.drag) this.dragTo(e.clientX, e.clientY)
+      else if (e.buttons & 2 || e.shiftKey) this.rig.pan(dx, dy)
+      else this.rig.rotate(dx, e.pointerType === 'touch' && !this.expanded ? 0 : dy)
+    })
+    const up = (e: PointerEvent, cancelled: boolean) => {
+      this.pointers.delete(e.pointerId)
+      this.pinch = 0
+      const p = this.press
+      if (this.drag && this.drag.id === e.pointerId) this.endDrag()
+      if (p && p.id === e.pointerId) {
+        this.press = null
+        if (!p.moved && !cancelled && performance.now() - p.t < 600) this.tap(e.clientX, e.clientY, e.pointerType === 'touch')
+      }
+    }
+    on('pointerup', e => up(e, false))
+    on('pointercancel', e => up(e, true))
+    on('pointerleave', () => { if (!this.pointers.size) this.setHover(null) })
+    // Plain wheel keeps scrolling the page; pinch / ctrl+wheel (or full-screen) zooms.
+    on('wheel', e => {
+      if (!e.ctrlKey && !e.metaKey && !this.expanded) return
+      e.preventDefault()
+      this.rig.zoom(Math.exp(clamp(e.deltaY, -60, 60) * (e.ctrlKey ? 0.009 : 0.003)))
+    }, { passive: false })
+    const ro = new ResizeObserver(() => this.resize())
+    ro.observe(this.container)
+    this.cleanup.push(() => ro.disconnect())
+  }
+  private setHover(t: Target | null) {
+    const id = t?.kind === 'place' ? t.id : t?.kind === 'arm' || t?.kind === 'block' ? ARM_PLACE : null
+    const old = this.hover?.kind === 'place' ? this.hover.id : this.hover?.kind === 'arm' || this.hover?.kind === 'block' ? ARM_PLACE : null
+    this.hover = t
+    this.canvas.style.cursor = !t || t.kind === 'ground' ? 'grab' : t.kind === 'block' || t.kind === 'crate' ? 'move' : 'pointer'
+    if (id !== old) this.emit({ type: 'hover', place: id })
+  }
+  private dragTo(x: number, y: number) {
+    const t = this.drag!.target
+    this.setRay(x, y)
+    if (t.kind === 'block') {
+      if (t.b.held) return
+      t.b.dragged = true
+      const p = this.onPlane(BENCH.top + 0.42)
+      if (p) t.b.pos.set(clamp(p.x - BENCH.x, -BENCH.w / 2 - 0.2, BENCH.w / 2 + 0.2), BENCH.top + 0.46, clamp(p.z - BENCH.z, -BENCH.d / 2 - 0.1, BENCH.d / 2 + 0.2))
+    } else if (!t.c.held) {
+      t.c.dragged = true
+      let p = this.onPlane(1.5)
+      if (!p || heightAt(p.x, p.z) < 0.98) p = this.onPlane(0.5)
+      if (p) t.c.pos.set(clamp(p.x, -BOARD.hx + 0.6, BOARD.hx - 0.6), heightAt(p.x, p.z) + 0.72, clamp(p.z, -BOARD.hz + 0.6, BOARD.hz - 0.6))
+    }
+  }
+  private endDrag() {
+    const t = this.drag!.target
+    this.drag = null
+    if (t.kind === 'block' && t.b.dragged) { t.b.dragged = false; t.b.vy = 0; this.arm.settle(t.b); if (t.b.pos.y < BENCH.top + 0.2) t.b.pos.y = BENCH.top + 0.3 }
+    if (t.kind === 'crate' && t.c.dragged) { t.c.dragged = false; this.dropCrate(t.c, { x: t.c.pos.x, z: t.c.pos.z }, t.c.pos.y) }
+  }
+  private cancelDrag() { if (this.drag) this.endDrag() }
+
+  // ── Frame ──
+  private frame(dt: number) {
+    this.time += dt
+    const g = this.guide, cam = this.rig.camera
+    this.script.next(dt)
+    // Let the moving rover pass; walk around it when it is parked.
+    const ahead = { x: g.pos.x + Math.sin(g.yaw) * 0.8, z: g.pos.z + Math.cos(g.yaw) * 0.8 }
+    g.hold = this.cart.speed > 0.3 && dist2(ahead, this.cart.pos) < 1.05
+    g.update(dt, cam.position)
+    this.updateDog(dt)
+    const boxes = this.crates.filter(c => !c.held && !c.dragged).map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R }))
+    this.cart.update(dt, this.nav, boxes, [{ ...g.pos, r: 0.32 }, { ...this.dog.pos, r: 0.36 }])
+    this.arm.selfDemo = this.current !== ARM_PLACE
+    this.arm.update(dt)
+    this.updateCrates(dt)
+    this.rig.follow(new THREE.Vector3(g.pos.x, 0, g.pos.z))
+    this.rig.update(dt)
+    // Tell the page when the town fills the view, so text over it can get a backing.
+    const near = this.rig.dist < this.rig.fitDistance() * 0.9
+    if (near !== this.near) { this.near = near; this.emit({ type: 'close', on: near }) }
+    for (const b of this.buildings) {
+      const s = damp(b.group.scale.y, this.hover?.kind === 'place' && this.hover.id === b.id ? 1.045 : 1, 12, dt)
+      b.group.scale.setScalar(s)
+    }
+    this.updateVision(dt)
+    this.updateAnchors()
+    if (this.post) {
+      this.post.amount = 1 - clamp(this.visionT * 6, 0, 1)
+      this.post.tilt = this.vision ? 0.2 : this.rig.mode === 'focus' ? 1.4 : 1
+      this.post.render(this.renderer, this.scene, cam)
+    } else this.renderer.render(this.scene, cam)
+    this.renderInset()
+  }
+
+  /** Small picture from the guide's head camera. */
+  private renderInset() {
+    if (!this.pip || !this.vision || this.visionT < 0.3) return
+    const a = this.pip.getBoundingClientRect(), b = this.canvas.getBoundingClientRect()
+    if (a.width < 10) return
+    const head = this.guide.bones.head
+    head.updateWorldMatrix(true, false)
+    // Head yaw, fixed downward tilt: what a walking robot needs to see.
+    const yaw = this.guide.yaw + this.guide.headYaw
+    this.headCam.position.setFromMatrixPosition(head.matrixWorld)
+    this.headCam.position.add(new THREE.Vector3(Math.sin(yaw) * 0.42, 0.3, Math.cos(yaw) * 0.42))
+    this.headCam.rotation.set(-0.42, yaw + Math.PI, 0, 'YXZ')
+    this.headCam.aspect = a.width / a.height
+    this.headCam.updateProjectionMatrix()
+    const r = this.renderer, x = a.left - b.left, y = b.bottom - a.bottom
+    r.setScissorTest(true)
+    r.setViewport(x, y, a.width, a.height)
+    r.setScissor(x, y, a.width, a.height)
+    const shadow = r.shadowMap.autoUpdate
+    r.shadowMap.autoUpdate = false
+    r.render(this.scene, this.headCam)
+    r.shadowMap.autoUpdate = shadow
+    r.setScissorTest(false)
+    r.setViewport(0, 0, this.size.w, this.size.h)
+  }
+
+  private updateVision(dt: number) {
+    const u = visionUniforms, g = this.guide
+    this.visionT = clamp(this.visionT + (this.vision ? dt / 1.7 : -dt / 0.55), 0, 1)
+    const on = this.visionT
+    u.uVOn.value = on > 0 ? 1 : 0
+    ;(this.scene.background as THREE.Color).set(on > 0.5 ? '#101a26' : C.table)
+    u.uVRadius.value = on >= 1 ? 1e4 : Math.pow(on, 2.1) * 75
+    u.uVOrigin.value.set(g.pos.x, 0, g.pos.z)
+    const show = clamp(on * 2.2 - 0.35, 0, 1), L = (l: Layer) => (this.layers[l] ? show : 0)
+
+    this.lidar.uniforms.uOn.value = L('lidar')
+    this.lidar.points.visible = L('lidar') > 0.01
+    if (this.lidar.points.visible && dt > 0) {
+      const eye = new THREE.Vector3(g.pos.x, heightAt(g.pos.x, g.pos.z) + 2.5, g.pos.z), y = (p: P2) => heightAt(p.x, p.z)
+      const moving: Solid[] = [
+        { ...this.cart.pos, hx: 0.36, hz: 0.56, yaw: this.cart.yaw, y0: y(this.cart.pos) + 0.1, y1: y(this.cart.pos) + 0.8 },
+        { ...this.dog.pos, hx: 0.18, hz: 0.5, yaw: this.dog.yaw, y0: y(this.dog.pos) + 0.3, y1: y(this.dog.pos) + 0.75 },
+        ...this.crates.filter(c => !c.held).map(c => ({ x: c.pos.x, z: c.pos.z, hx: CRATE / 2, hz: CRATE / 2, yaw: c.mesh.rotation.y, y0: c.pos.y - CRATE / 2, y1: c.pos.y + CRATE / 2 })),
+        ...this.arm.blocks.map(b => ({ x: BENCH.x + b.pos.x, z: BENCH.z + b.pos.z, hx: 0.15, hz: 0.15, yaw: b.yaw, y0: b.pos.y - 0.15, y1: b.pos.y + 0.15 })),
+      ]
+      this.lidar.scan(dt, this.time, eye, this.solids, moving, 16)
+    }
+
+    // Detections, joint frames, tool path.
+    this.lines.begin()
+    const dets: { key: string; p: THREE.Vector3; d: number }[] = []
+    if (L('boxes') > 0.3) {
+      const add = (key: string, color: string, x: number, y: number, z: number, hx: number, hy: number, hz: number, yaw: number, range = 9) => {
+        const d = Math.hypot(x - g.pos.x, z - g.pos.z)
+        if (d > range) return
+        this.lines.boxCorners(x, y, z, hx, hy, hz, yaw, color)
+        dets.push({ key, p: new THREE.Vector3(x, y + hy + 0.08, z), d })
+      }
+      const c = this.cart.pos, d = this.dog.pos
+      add('cart', CLASS_COLORS.cart, c.x, this.cart.root.position.y + 0.48, c.z, 0.5, 0.52, 0.72, this.cart.yaw, 40)
+      add('dog', CLASS_COLORS.robot, d.x, heightAt(d.x, d.z) + 0.44 * DOG_K, d.z, 0.3, 0.44 * DOG_K, 0.76, this.dog.yaw, 40)
+      for (const k of this.crates) if (!k.held) add('crate', CLASS_COLORS.box, k.pos.x, k.pos.y, k.pos.z, 0.34, 0.34, 0.34, k.mesh.rotation.y)
+      for (const b of this.arm.blocks) add('block', CLASS_COLORS.block, BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z, 0.19, 0.19, 0.19, b.yaw, 6)
+    }
+    if (L('joints') > 0.3) {
+      const b = g.bones
+      for (const o of [b.pelvis, b.torso, b.head, ...b.upper, ...b.fore, ...b.hand, ...b.thigh, ...b.shin, ...b.foot]) this.lines.axes(o, 0.2)
+      for (const o of [this.dog.bones.body, this.dog.bones.head, ...this.dog.bones.upper, ...this.dog.bones.lower]) this.lines.axes(o, 0.13)
+      for (const o of this.arm.joints) this.lines.axes(o, 0.34)
+    }
+    if (L('plan') > 0.3) for (let i = 1; i < this.arm.plannedPath.length; i++) this.lines.seg(this.arm.plannedPath[i - 1], this.arm.plannedPath[i], '#ffb27a')
+    this.lines.end()
+    this.lines.mesh.visible = show > 0.3
+    this.placeDetections(dets.sort((a, b) => a.d - b.d))
+
+    // Routes. In normal view only a faint hint of the guide's own plan is drawn.
+    this.planFlash = Math.max(0, this.planFlash - dt)
+    const plan = g.cursor
+    this.planLine.set(plan ? plan.rest() : null)
+    this.planLine.style(plan ? Math.max(L('plan'), this.current && on < 0.1 ? 0.55 : 0) : 0, this.time)
+    const cartOn = Math.max(L('plan') * 0.9, Math.min(1, this.planFlash) * 0.75)
+    this.cartLine.set(this.cart.cursor && cartOn > 0.02 ? this.cart.cursor.rest() : null)
+    this.cartLine.style(cartOn, this.time)
+    const ring = this.ring.material as THREE.MeshBasicMaterial, end = plan?.at(plan.total)
+    ring.opacity = damp(ring.opacity, plan && (this.current || on > 0.3) ? 0.9 : 0, 8, dt)
+    this.ring.visible = ring.opacity > 0.02
+    if (end) this.ring.position.set(end.x, heightAt(end.x, end.z) + 0.09, end.z)
+    this.ring.scale.setScalar(1 + Math.sin(this.time * 4) * 0.1)
+    this.steps.forEach((m, i) => {
+      const f = g.gait.feet[i], p = g.gait.upcoming(i)
+      m.position.set(p.x * GUIDE_K, p.y * GUIDE_K + 0.07, p.z * GUIDE_K)
+      m.rotation.y = f.swinging ? f.toYaw : f.yaw
+      ;(m.material as THREE.MeshBasicMaterial).opacity = L('plan') * (f.swinging ? 0.9 : 0.35)
+      m.visible = L('plan') > 0.05
+    })
+    this.futures.update(dt, this.time, L('futures'))
+  }
+
+  private project(p: THREE.Vector3) {
+    const v = p.clone().project(this.rig.camera)
+    return { x: (v.x + 1) / 2 * this.size.w, y: (1 - v.y) / 2 * this.size.h, ok: v.z < 1 }
+  }
+  private widths = new WeakMap<HTMLElement, { at: number; half: number }>()
+  private pin(el: HTMLElement, p: THREE.Vector3) {
+    const s = this.project(p)
+    // Nudge labels back inside the view while the thing they name is visible.
+    let c = this.widths.get(el)
+    if (!c || this.time - c.at > 0.4) this.widths.set(el, c = { at: this.time, half: el.offsetWidth / 2 + 6 })
+    if (s.x > 0 && s.x < this.size.w && c.half * 2 < this.size.w) s.x = clamp(s.x, c.half, this.size.w - c.half)
+    el.style.transform = `translate3d(${s.x.toFixed(1)}px,${s.y.toFixed(1)}px,0) translate(-50%,-100%)`
+    el.style.visibility = s.ok && s.x > -40 && s.x < this.size.w + 40 && s.y > 0 && s.y < this.size.h + 60 ? 'visible' : 'hidden'
+  }
+  private updateAnchors() {
+    for (const [id, el] of this.anchors) {
+      if (id === 'guide') this.pin(el, this.guide.headTop)
+      else if (id === 'dog') this.pin(el, this.dog.headTop)
+      else if (id === 'cart') this.pin(el, this.cart.headTop)
+      else if (id === ARM_PLACE) this.pin(el, new THREE.Vector3(BENCH.x, 2.75, BENCH.z - 0.5))
+      else if (id.startsWith('place:')) {
+        const b = this.buildings.find(x => x.id === id.slice(6))
+        if (b) this.pin(el, new THREE.Vector3(b.plot.x, b.top + 0.18, b.plot.z))
+      }
+    }
+  }
+  private placeDetections(list: { key: string; p: THREE.Vector3; d: number }[]) {
+    // Skip labels that would sit on top of a nearer one.
+    const shown: { x: number; y: number }[] = []
+    list = list.filter(d => {
+      const s = this.project(d.p)
+      if (shown.some(o => Math.abs(o.x - s.x) < 58 && Math.abs(o.y - s.y) < 17)) return false
+      shown.push(s)
+      return true
+    })
+    for (let i = 0; i < 10; i++) {
+      const el = this.anchors.get(`det:${i}`), d = list[i]
+      if (!el) continue
+      if (!d) { el.style.visibility = 'hidden'; continue }
+      const text = `${this.detectionNames[d.key] ?? d.key} ${d.d.toFixed(1)}`
+      if (el.textContent !== text) el.textContent = text
+      this.pin(el, d.p)
+    }
+  }
+
+  // ── Measurements and hooks for browser tests ──
+  stats() {
+    const f = [...this.frames].sort((a, b) => a - b), sum = f.reduce((s, x) => s + x, 0), c = this.cpu.reduce((s, x) => s + x, 0)
+    const i = this.renderer.info
+    return { fps: f.length ? 1000 * f.length / sum : 0, p95ms: f[Math.floor(f.length * 0.95)] ?? 0, cpuMs: this.cpu.length ? c / this.cpu.length : 0, tier: this.tier, dpr: this.renderer.getPixelRatio(), gpu: this.gpu, geometries: i.memory.geometries, textures: i.memory.textures, running: this.running }
+  }
+  resetStats() { this.frames = []; this.cpu = [] }
+  screenOf(what: string) {
+    const d = this.dog.pos, c = this.cart.pos, g = this.guide.pos, r = this.canvas.getBoundingClientRect()
+    let p = new THREE.Vector3()
+    if (what === 'guide') p.set(g.x, heightAt(g.x, g.z) + 1.2, g.z)
+    else if (what === 'dog') p.set(d.x, heightAt(d.x, d.z) + 0.45, d.z)
+    else if (what === 'cart') p.set(c.x, 0.45, c.z)
+    else if (what.startsWith('block:')) { const b = this.arm.blocks[Number(what.slice(6))]; p.set(BENCH.x + b.pos.x, b.pos.y, BENCH.z + b.pos.z) }
+    else if (what.startsWith('bench:')) { const [x, z] = what.slice(6).split(',').map(Number); p.set(BENCH.x + x, BENCH.top + 0.42, BENCH.z + z) }
+    else if (what.startsWith('crate:')) p.copy(this.crates[Number(what.slice(6))].pos)
+    else if (what.startsWith('at:')) { const [x, z] = what.slice(3).split(',').map(Number); p.set(x, heightAt(x, z), z) }
+    else { const b = this.buildings.find(x => x.id === what); if (b) p = new THREE.Vector3(b.plot.x, heightAt(b.plot.x, b.plot.z) + 0.9, b.plot.z) }
+    const s = this.project(p)
+    return { x: s.x + r.left, y: s.y + r.top }
+  }
+}
