@@ -13,13 +13,20 @@ export type Finish = 'matte' | 'gloss' | 'metal' | 'glow'
 export type Vec3 = [number, number, number]
 
 // ── Robot-vision look is injected into every material, driven by these uniforms ──
+/** The one colour of robot vision: reserved for what has not happened yet. */
+export const SIGNAL = '#ff4f1f'
 export const visionUniforms = {
   uVOrigin: { value: new THREE.Vector3() },
   uVRadius: { value: 0 },
   uVOn: { value: 0 },
+  uVSweep: { value: 0 },
+  uVDots: { value: 1 },
+  uVPx: { value: 1 },
+  uVSignal: { value: new THREE.Color(SIGNAL) },
 }
 
-export function withWorldShader<T extends THREE.Material>(material: T, grain = 1): T {
+/** Things are drawn as dots on their surface; robots (`solid`) as plain grey clay. */
+export function withWorldShader<T extends THREE.Material>(material: T, grain = 1, solid = false, glow = false): T {
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, visionUniforms, { uGrain: { value: grain } })
     shader.vertexShader = shader.vertexShader
@@ -34,7 +41,7 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vWPos; varying vec3 vLPos;
-        uniform vec3 uVOrigin; uniform float uVRadius; uniform float uVOn; uniform float uGrain;
+        uniform vec3 uVOrigin, uVSignal; uniform float uVRadius, uVOn, uGrain, uVSweep, uVDots, uVPx;
         float gHash(vec3 p){ p = fract(p*.3183099+.1); p *= 17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
         float gNoise(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
           return mix(mix(mix(gHash(i),gHash(i+vec3(1,0,0)),f.x),mix(gHash(i+vec3(0,1,0)),gHash(i+vec3(1,1,0)),f.x),f.y),
@@ -43,19 +50,42 @@ export function withWorldShader<T extends THREE.Material>(material: T, grain = 1
         float gFade = 1.0 - smoothstep(18.0, 60.0, length(vViewPosition));
         float g = (gNoise(vLPos*46.)-.5)*.07*gFade + (gNoise(vLPos*2.3)-.5)*.055;
         diffuseColor.rgb *= 1.0 + g*uGrain;`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${glow ? 'totalEmissiveRadiance += vColor.rgb * 1.15;' : ''}`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         if (uVOn > 0.001) {
-          float d = distance(vWPos.xz, uVOrigin.xz);
-          float inside = uVOn * (1.0 - smoothstep(uVRadius-1.2, uVRadius, d));
-          float ring = uVOn * exp(-pow((d-uVRadius)*2.2, 2.0));
-          float lum = dot(gl_FragColor.rgb, vec3(.3,.6,.1));
-          vec3 seen = vec3(.006,.012,.021) + min(lum, 1.1)*vec3(.007,.014,.021);
-          vec2 gl = smoothstep(vec2(.475), vec2(.5), abs(fract(vWPos.xz)-.5));
-          seen += vec3(.010,.034,.042) * max(gl.x, gl.y) * step(vWPos.y, 1.03);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, seen, inside) + ring*vec3(.05,.75,.8);
+          vec2 away = vWPos.xz - uVOrigin.xz;
+          float d = length(away), v;
+          float inside = uVOn * (1.0 - smoothstep(uVRadius-.5, uVRadius, d));
+          float ring = uVOn * exp(-pow((d-uVRadius)*3.2, 2.0));
+          ${solid ? `
+          vec3 nn = normalize(normal);
+          v = .10 + .47*max(dot(nn, normalize(vec3(.35,.8,.5))), 0.) + .10*max(dot(nn, normalize(vec3(-.8,.1,.35))), 0.);
+          ` : `
+          float lum = clamp(dot(gl_FragColor.rgb, vec3(.3,.6,.1)), 0., 1.);
+          vec3 fn = abs(cross(dFdx(vWPos), dFdy(vWPos)));
+          vec2 uv = fn.y > fn.x && fn.y > fn.z ? vWPos.xz : fn.x > fn.z ? vWPos.zy : vWPos.xy;
+          vec2 du = dFdx(uv), dv = dFdy(uv);
+          // World units per pixel; the grid halves or doubles so that dots keep their distance on screen.
+          float px = sqrt(max(length(vec2(du.x,dv.x)) * length(vec2(du.y,dv.y)), 1e-9));
+          float ground = 1. - step(.03, vWPos.y);
+          float cell = .05 * exp2(ceil(log2(px * uVPx * mix(3.0, 5.2, ground) / .05)));
+          vec2 q = (fract(uv/cell) - .5) * cell;
+          float det = du.x*dv.y - du.y*dv.x;
+          // Distance to the dot in pixels, so that dots are round on every surface.
+          float r = length(vec2(dv.y*q.x - dv.x*q.y, du.x*q.y - du.y*q.x)) / max(abs(det), 1e-9);
+          float R = clamp(cell/px*.17, .75*uVPx, 1.9*uVPx) * (.72 + .5*lum);
+          float spot = 1. - smoothstep(R-.55, R+.55, r);
+          float behind = mod(uVSweep - atan(away.x, away.y), 6.28318);
+          float sweep = exp(-behind*2.6) * smoothstep(16., 3., d);
+          float far = mix(1., 1. - smoothstep(10., 19., length(vWPos.xz - vec2(0., .5))), ground);
+          // Walls stay in the background; furniture and what hangs on them stands out.
+          float wall = 1. - step(-9.05, vWPos.z) * step(-13.05, vWPos.x);
+          v = spot * (mix(.36 + .62*lum, .17 + .2*lum, ground) * (1. - .55*wall) + .5*sweep) * far * uVDots;
+          `}
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(.0024,.0027,.003) + vec3(.97,.97,.95)*pow(max(v,0.), 2.2), inside) + ring*uVSignal;
         }`)
   }
-  material.customProgramCacheKey = () => `world-${grain}`
+  material.customProgramCacheKey = () => `world-${grain}-${solid}-${glow}`
   return material
 }
 
@@ -63,14 +93,9 @@ export const materials: Record<Finish, THREE.MeshStandardMaterial> = {
   matte: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }), 0.25),
   gloss: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.14, metalness: 0.05 }), 0),
   metal: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.75 }), 0.2),
-  glow: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: '#ffffff', emissiveIntensity: 0.0 }),
+  /** Glow parts emit their own vertex colour. */
+  glow: withWorldShader(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, emissive: '#ffffff', emissiveIntensity: 0.0 }), 0, false, true),
 }
-// Glow parts emit their own vertex colour.
-materials.glow.onBeforeCompile = shader => {
-  shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
-    '#include <emissivemap_fragment>\n totalEmissiveRadiance += vColor.rgb * 1.15;')
-}
-
 // ── Geometry shorthands ──
 export const box = (w: number, h: number, d: number, r = 0.04, seg = 2) =>
   new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2.01, h / 2.01, d / 2.01))

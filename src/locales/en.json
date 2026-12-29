@@ -216,39 +216,43 @@
     "note": "Robots are open-source models by their makers (RP1, Open Duck Mini, Go2, SO-101, Stretch 3), not my designs. Motion and sensor views are illustrative animation.",
     "arm": "Arm bench",
     "armTitle": "Move a block, the arm puts it back",
-    "armBody": "Drag any block to another spot on the table. The arm solves its joint angles with inverse kinematics, picks the block up and returns it to the pad of the same colour.",
+    "armBody": "Drag any block to another spot. The arm solves its joint angles with inverse kinematics, picks the block up and returns it to the pad of the same colour. Left alone, it stacks towers.",
     "armCount": "Put back so far: {{n}}",
     "headCam": "Head camera",
     "layers": {
-      "lidar": "LiDAR",
+      "lidar": "Point cloud",
       "boxes": "Detections",
       "joints": "Joint frames",
       "plan": "Planned path",
-      "futures": "Imagined futures"
+      "futures": "Ghost preview"
     },
     "det": {
       "cart": "mobile manipulator",
       "dog": "quadruped",
       "crate": "tote",
       "block": "block",
-      "duck": "mini biped"
+      "duck": "mini biped",
+      "ball": "ball"
     },
     "say": {
-      "hello": "Hi! Pick a place and I will walk you there.",
+      "hello": "Hi! Pick a place and I will walk you there. Or throw us the ball.",
       "going": "On my way to {{place}}.",
       "here": "Here we are: {{place}}.",
       "onmyway": "Heading there.",
       "arrived": "Made it.",
       "blocked": "I can't find a way through.",
       "tidy": "A tote is out of place. Putting it back.",
-      "imagining": "Comparing a few possible routes…",
+      "imagining": "Running it in my head first…",
       "detour": "Box ahead. Replanning.",
       "cart": "On a delivery run.",
-      "yield": "Path occupied. Going around."
+      "yield": "Path occupied. Going around.",
+      "goal": "Goal!",
+      "dance": "Dance break!",
+      "tower": "It did it!"
     },
     "blockCart": "Put a box in its way",
-    "tip": "Click a station to send the humanoid there. Drag blocks and totes. Drag empty space to turn the view.",
-    "tipTouch": "Tap a station to send the humanoid there. Drag blocks and totes.",
+    "tip": "Click a place to send the humanoid there. Drag the ball, blocks and totes; throw the ball and the quadruped chases it.",
+    "tipTouch": "Tap a place to send the humanoid there. Drag the ball, blocks and totes; the quadruped chases the ball.",
     "details": "Abstract",
     "openList": {
       "publication": "All papers",
@@ -259,6 +263,8 @@
     "readPost": "Read post",
     "reviewer": "Reviewing",
     "failed": "3D is not available here, so this is a still view.",
-    "scrollShort": "Homepage"
+    "scrollShort": "Homepage",
+    "stack": "Ask for a tower",
+    "goals": "Goals: {{n}}"
   }
 }

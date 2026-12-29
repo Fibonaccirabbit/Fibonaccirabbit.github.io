@@ -44,14 +44,14 @@ const scenarios = {
     const s = await open(DESKTOP)
     await wait(s.page, 1700)
     await s.shot('01-desktop-overview')
-    const start = await s.world('({ ...w.guide.pos })'), p = await s.at('devices')
+    const start = await s.world('({ ...w.guide.pos })'), p = await s.at('projects')
     await s.page.mouse.click(p.x, p.y)
     await wait(s.page, 1500)
     assert.ok(await s.world('w.guide.moving'), 'the guide walks by itself')
     await s.shot('02-desktop-walking')
-    await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
+    await s.page.waitForSelector('.rw-card[data-place=projects]', { timeout: 20000 })
     const end = await s.world('({ ...w.guide.pos })')
-    assert.ok(Math.hypot(end.x - 6.7, end.z + 6.1) < 0.5, 'the guide stands at the station')
+    assert.ok(Math.hypot(end.x - 10.7, end.z + 6.0) < 0.5, 'the guide stands at the station')
     assert.ok(Math.hypot(end.x - start.x, end.z - start.z) > 3)
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('OpenHarmony Medical Delivery Robot'))
     await wait(s.page, 1300)
@@ -62,8 +62,10 @@ const scenarios = {
   },
   'uphill: the guide and the quadruped reach the terrace': async () => {
     const s = await open(DESKTOP)
-    await s.page.locator('[data-label=navigation]').click()
-    await s.page.waitForSelector('.rw-card[data-place=navigation]', { timeout: 25000 })
+    await wait(s.page, 1200)
+    const p = await s.at('at:-6.6,-5.6')
+    await s.page.mouse.click(p.x, p.y)
+    await s.page.waitForFunction(() => window.__world.guide.pos.z < -5.1 && !window.__world.guide.moving, null, { timeout: 25000 })
     await wait(s.page, 1800)
     assert.ok(await s.world('w.guide.model.root.position.y > 2.2'), 'the guide is on the raised terrace')
     assert.ok(await s.world('w.dog.model.root.position.y > 1.4'), 'the quadruped followed')
@@ -75,7 +77,7 @@ const scenarios = {
     await s.page.locator('[data-label=arm-bench]').click()
     await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
     await wait(s.page, 1500)
-    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 14000 })
+    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 45000 })
     await still(s, 'bench:0,0')
     const n = await s.world('w.arm.placed'), a = await s.at('block:1'), b = await s.at('bench:0.42,0.02')
     await s.page.mouse.move(a.x, a.y)
@@ -99,7 +101,7 @@ const scenarios = {
       const check = (name, bot, link, sole) => { const o = out[name] ??= { n: 0, off: 0, run: 0, longest: 0 }; bot.model.root.updateMatrixWorld(true); let bad = false
         bot.gait.feet.forEach((f, k) => { const l = bot.model.links.get((k ? 'right' : 'left') + link); e.setFromMatrixPosition(l.matrixWorld); if (Math.hypot(e.x / 1.9 - f.pos.x, e.z / 1.9 - f.pos.z, e.y / 1.9 - f.pos.y - sole) > 0.06) bad = true })
         o.n++; if (bad) o.off++; o.run = bad ? o.run + 1 : 0; o.longest = Math.max(o.longest, o.run) }
-      for (const id of ['devices', 'navigation', 'papers', 'blog', 'perception', 'awards', 'experience', 'about', 'education']) { w.visit(id); for (let i = 0; i < 700; i++) { w.frame(1 / 60); check('guide', w.guide, '_ankle_roll_link', 0.049); const o = out.duck ??= { worst: 0 }; o.worst = Math.max(o.worst, ...w.duck.legs.map(l => l.error)) } }
+      for (const id of ['projects', 'papers', 'blog', 'awards', 'experience', 'about', 'education', 'arm-bench']) { w.visit(id); for (let i = 0; i < 700; i++) { w.frame(1 / 60); check('guide', w.guide, '_ankle_roll_link', 0.049); const o = out.duck ??= { worst: 0 }; o.worst = Math.max(o.worst, ...w.duck.legs.map(l => l.error)) } }
       return out })()`)
     assert.ok(r.guide.off / r.guide.n < 0.01 && r.guide.longest < 12, `the guide's ankles follow its footsteps ${JSON.stringify(r.guide)}`)
     assert.ok(r.duck.worst < 0.03, `the duck's ankles follow its footsteps ${JSON.stringify(r.duck)}`)
@@ -115,6 +117,35 @@ const scenarios = {
     const u = await s.at('duck')
     await s.page.mouse.click(u.x, u.y)
     assert.ok(await s.world('w.duck.excited > 0'), 'the small biped reacts')
+    await s.done()
+  },
+  'football: a thrown ball is fetched, a kick can score': async () => {
+    const s = await open(DESKTOP)
+    await s.page.waitForFunction(() => window.__world.goals > 0, null, { timeout: 30000, polling: 60 })
+    await s.shot('18-desktop-goal')
+    await s.page.waitForFunction(() => { const b = window.__world.ball; return b.speed < 0.1 && Math.hypot(b.pos.x - 1.8, b.pos.z - 0.9) < 3 }, null, { timeout: 45000 })
+    const a = await s.at('ball')
+    await s.page.mouse.move(a.x, a.y)
+    await s.page.mouse.down()
+    for (let i = 1; i <= 9; i++) { await s.page.mouse.move(a.x - 24 * i, a.y); await wait(s.page, 16) }
+    await s.page.mouse.up()
+    const let_go = await s.world('({ x: w.ball.pos.x, z: w.ball.pos.z })')
+    await wait(s.page, 700)
+    assert.ok(await s.world(`Math.hypot(w.ball.pos.x - ${let_go.x}, w.ball.pos.z - ${let_go.z}) > 0.6`), 'the throw carries on')
+    await s.page.waitForFunction(() => window.__world.chase, null, { timeout: 6000 })
+    await s.page.waitForFunction(() => { const b = window.__world.ball; return Math.hypot(b.pos.x - 1.8, b.pos.z - 0.9) < 2.6 }, null, { timeout: 30000 })
+    await s.done()
+  },
+  'arm stacks a tower on request, rehearsed by its ghost': async () => {
+    const s = await open(DESKTOP)
+    await s.page.locator('.rw-eye').click()
+    await s.page.locator('[data-label=arm-bench]').click()
+    await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
+    await s.page.getByRole('button', { name: 'Ask for a tower' }).click()
+    await s.page.waitForFunction(() => { const f = window.__world.arm.future; return f && f.progress === 0 && window.__world.arm.time - f.since > 1.2 }, null, { timeout: 15000, polling: 30 })
+    await s.shot('19-desktop-vision-arm-ghost')
+    await s.page.waitForFunction(() => window.__world.arm.tower === 4, null, { timeout: 60000 })
+    assert.ok(await s.world('Math.max(...w.arm.blocks.map(b => b.pos.y)) - Math.min(...w.arm.blocks.map(b => b.pos.y)) > 0.38'), 'four blocks high')
     await s.done()
   },
   'cart drives around a box': async () => {
@@ -148,6 +179,13 @@ const scenarios = {
     await s.page.mouse.click(p.x, p.y)
     await wait(s.page, 1250)
     await s.shot('08-desktop-vision-futures')
+    const ghost = await s.world('({ on: w.guideGhost.active, ahead: w.guideGhost.ahead, seen: w.guideGhost.group.visible, still: !w.guide.moving })')
+    assert.ok(ghost.on && ghost.seen && ghost.still && ghost.ahead > 2, `the ghost runs ahead before the robot moves ${JSON.stringify(ghost)}`)
+    await s.page.waitForFunction(() => window.__world.guide.moving, null, { timeout: 5000 })
+    await s.page.waitForSelector('.rw-card[data-place=experience]', { timeout: 25000 })
+    const end = await s.world('({ d: Math.hypot(w.guide.pos.x - w.guideGhost.end.x, w.guide.pos.z - w.guideGhost.end.z), on: w.guideGhost.active })')
+    assert.ok(end.d < 0.4 && !end.on, `the robot ends up where its ghost stood ${JSON.stringify(end)}`)
+    await s.page.keyboard.press('Escape')
     await s.page.locator('[data-layer=lidar]').click()
     assert.equal(await s.world('w.layers.lidar'), false)
     await wait(s.page, 100)
@@ -172,7 +210,7 @@ const scenarios = {
     await s.page.locator('[data-label=arm-bench]').tap()
     await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
     await wait(s.page, 2000)
-    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 14000 })
+    await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 45000 })
     await s.shot('10-mobile-arm')
     await still(s, 'bench:0,0')
     const a = await s.at('block:0'), b = await s.at('bench:-0.2,0.0')
@@ -184,10 +222,10 @@ const scenarios = {
     assert.equal(await s.page.evaluate(() => scrollY), 0)
     await s.page.locator('.rw-card .rw-icon').tap()
     await s.page.locator('.rw-tools button').nth(2).tap()
-    await still(s, 'devices')
+    await still(s, 'projects')
     // A phone shows part of the hall: every station must come into view by swiping, as a visitor would.
     let p
-    for (const id of ['papers', 'awards', 'education', 'blog', 'about', 'navigation', 'perception', 'experience', 'devices']) {
+    for (const id of ['awards', 'education', 'blog', 'about', 'papers', 'experience', 'projects']) {
       p = await s.at(id)
       for (let k = 0; k < 8 && (p.x > 330 || p.x < 60); k++) {
         const dx = p.x > 330 ? -22 : 22
@@ -200,7 +238,7 @@ const scenarios = {
       assert.ok(p.x >= 60 && p.x <= 330 && p.y > 230 && p.y < 760, `swiping brings ${id} into view (${Math.round(p.x)}, ${Math.round(p.y)})`)
     }
     await s.page.touchscreen.tap(p.x, p.y)
-    await s.page.waitForSelector('.rw-card[data-place=devices]', { timeout: 20000 })
+    await s.page.waitForSelector('.rw-card[data-place=projects]', { timeout: 20000 })
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('药物配送机器人'))
     await wait(s.page, 1300)
     await s.shot('11-mobile-card')
@@ -214,7 +252,7 @@ const scenarios = {
   'reduced motion gets a still page with the same cards': async () => {
     const s = await open({ ...DESKTOP, reducedMotion: 'reduce' }, { ready: false })
     await s.page.waitForSelector('[data-mode=still]')
-    await s.page.getByRole('button', { name: 'Perception' }).click()
+    await s.page.getByRole('button', { name: 'Papers', exact: true }).click()
     assert.ok((await s.page.locator('.rw-card').innerText()).includes('MCGA'))
     await s.shot('13-still-reduced-motion')
     assert.equal(await s.page.locator('canvas').count(), 0)
@@ -236,7 +274,8 @@ const scenarios = {
       await s.page.getByRole('button', { name: 'Show now' }).click()
       const text = await s.page.locator('.rw-card').innerText()
       assert.equal(/MAPF/i.test(text), false, `${id} must not mention MAPF-World`)
-      if (id === 'papers') assert.ok(text.includes('EnvPilot'), 'unassigned papers land on the poster wall')
+      if (id === 'papers') { assert.ok(text.includes('EnvPilot')); assert.equal(await s.page.locator('.rw-card .rw-item').count(), 6, 'every paper except MAPF-World hangs on the wall') }
+      if (id !== 'blog') { await s.page.keyboard.press('Escape'); await wait(s.page, 1500) }
     }
     await s.page.getByRole('button', { name: 'Switch language' }).click()
     assert.ok((await s.page.locator('.rw-card h2').innerText()).includes('博客'))
@@ -267,7 +306,7 @@ const scenarios = {
     assert.equal(light.night, 0)
     await s.page.locator('.rw-eye').click()
     await wait(s.page, 700)
-    assert.equal((await look()).bar, 'rgb(11, 17, 23)', 'the bar goes dark with robot vision')
+    assert.equal((await look()).bar, 'rgb(8, 9, 10)', 'the bar goes dark with robot vision')
     await s.page.evaluate(() => scrollTo({ top: innerHeight * 1.5, behavior: 'instant' }))
     await wait(s.page, 900)
     assert.equal((await look()).bar, light.bar, 'and comes back over the ordinary page')

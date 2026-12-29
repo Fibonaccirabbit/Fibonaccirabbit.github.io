@@ -22,6 +22,9 @@ export class Walker {
   follow(points: P2[] | null) { this.cursor = points && points.length > 1 ? new PathCursor(points) : null }
   get moving() { return this.cursor !== null }
 
+  mirror(o: this) {
+    this.pos = { ...o.pos }; this.vel = { ...o.vel }; this.yaw = o.yaw; this.yawRate = o.yawRate; this.speed = o.speed; this.maxSpeed = o.maxSpeed; this.turnTo = null
+  }
   protected steer(dt: number) {
     const { accel, turn, look, stop } = this.limits
     let want = 0, wx = 0, wz = 0, goal = this.turnTo

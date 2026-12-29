@@ -4,9 +4,9 @@
 
 ## 加内容：只改 content/
 
-- 新论文、项目照常写进 `content/` 和 `content/zh/`。没有指定位置的，自动出现在“更多论文”海报墙。
+- 新论文、项目照常写进 `content/` 和 `content/zh/`。没有指定位置的，论文自动挂到墙上，项目自动进“项目”机柜。墙上有 6 个画框，论文更多时有配图的优先，卡片里始终是全部。
 - 想放进某个工位：在 `content/world.json` 对应 `places[].items` 里加 `"publication:<id>"` 或 `"project:<文件名>"`。
-- 想加一个工位：在 `places` 末尾加一项（地块按顺序分配，插在中间会让后面的工位挪位，也可用 `plot` 指定），`style` 可选 `wallscreen` `optics` `racks` `desk` `whiteboard` `cabinet` `posters` `totem` `counter`。现有 9 处，另留 2 块空地；再多就要在 `src/world/stations.ts` 的 `PLOTS` 里加地块。
+- 想加一个工位：在 `places` 末尾加一项（地块按顺序分配，插在中间会让后面的工位挪位，也可用 `plot` 指定），`style` 可选 `wallscreen` `optics` `racks` `desk` `whiteboard` `cabinet` `posters` `gallery` `totem` `counter`。现有 7 处，另有空地；再多就要在 `src/world/stations.ts` 的 `PLOTS` 里加地块。
 - 不想出现在 3D 里的内容写进 `hide`，普通列表不受影响。
 - 卡片文字全部来自 `content/`，`world.json` 只管分组、工位名和首屏的方向一行。
 
@@ -14,7 +14,7 @@
 
 ## 素材
 
-五台机器人是开源模型，来源、版本、许可和改动见 `public/media/world/robots/SOURCES.md`。实验室里的其他东西由代码生成，没有外部贴图或声音。
+五台机器人是开源模型，来源、版本、许可和改动见 `public/media/world/robots/SOURCES.md`。实验室里的其他东西由代码生成，没有外部贴图或声音。读数用的点阵字体 Doto 按 OFL 1.1 使用，许可证在 `src/assets/fonts/`。
 
 - **RP1 的许可还没确认**，`rp1.glb` 和 `rp1.json` 被 `.gitignore` 排除，只在本机。没有这两个文件时首页会退回静态版。确认许可后再提交。
 - 重新转换模型：`python scripts/robots/convert.py <robot.xml> <输出路径> --faces N`，需要 `mujoco`、`trimesh`、`pymeshlab`。
@@ -23,6 +23,14 @@
 `public/media/world/*.webp` 是场景截图，用作加载占位和静态版。改了外观后，先构建并启动预览，再重新生成（开发服务器会带出草稿文章）：
 
     SITE_URL=http://127.0.0.1:4173 node scripts/make-world-poster.mjs
+
+## 机器人在做什么
+
+机器人的活动和论文无关，写在 `src/world/engine.ts` 的 `autonomous`：射门、跳舞、上下平台、看机械臂叠塔，轮流来。球的物理在 `ball.ts`。
+
+## 机器人视角
+
+做法来自 Agent OS 的数字孪生：近黑底，环境画成点，机器人是灰色实体，橙色 `SIGNAL` 只表示还没发生的事。动作开始前，机器人的副本先把同一段动作跑一遍（`vision.ts` 的 `Rollout` 和 `ArmGhost`），留下残影和落脚点，真身再跟上。点阵写在 `kit.ts` 的着色器里，不占下载体积。
 
 ## 配色
 

@@ -53,7 +53,7 @@ const figure = (path?: string) => path && (small[`../assets/world-figures/${path
 /** What the screens and posters of a place show; entries with a figure come first. */
 export function placeSheets(place: WorldPlace, owner: string, all: WorldPlace[]): PlaceSheet[] {
   // The poster wall shows every paper that has a figure, after its own entries.
-  const others = place.style === 'posters' ? all.flatMap(p => (p === place ? [] : p.items)).filter(i => i.kind === 'publication' && i.data.featuredImage) : []
+  const others = ['posters', 'gallery'].includes(place.style) ? all.flatMap(p => (p === place ? [] : p.items)).filter(i => i.kind === 'publication' && i.data.featuredImage) : []
   const sheets = [...place.items, ...others].map((i): PlaceSheet => {
     switch (i.kind) {
       case 'publication': return { title: i.data.title, note: `${i.data.authors.join(', ')} · ${i.data.venue}`, image: figure(i.data.featuredImage), body: i.data.summary }

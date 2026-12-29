@@ -3,7 +3,7 @@ import { ball, box, C, cyl, Kit, puck, torus } from './kit'
 import type { Solid } from './nav'
 import type { SheetKind } from './sheets'
 
-export type StationStyle = 'wallscreen' | 'optics' | 'racks' | 'desk' | 'whiteboard' | 'cabinet' | 'posters' | 'totem' | 'counter'
+export type StationStyle = 'wallscreen' | 'optics' | 'racks' | 'desk' | 'whiteboard' | 'cabinet' | 'posters' | 'gallery' | 'totem' | 'counter'
 /** `list` panels show the titles of every entry instead of one entry. */
 export interface Panel { kind: SheetKind; list?: boolean; w: number; h: number; x: number; y: number; z: number; tilt?: number; ry?: number }
 interface StyleSpec { size: [number, number]; height: number; color: string; draw: (k: Kit, color: string) => void; panels: Panel[] }
@@ -20,6 +20,8 @@ const tripod = (k: Kit, x: number, z: number, h: number) => {
   k.add(cyl(0.024, 0.024, h * 0.4, 8), C.alu, { p: [x, h * 0.8, z] }, 'metal')
 }
 
+/** Centres of the frames along the wall. */
+const GALLERY = [-3.55, -2.13, -0.71, 0.71, 2.13, 3.55]
 export const STYLES: Record<StationStyle, StyleSpec> = {
   // Large display with a spinning-lidar mast next to it.
   wallscreen: {
@@ -111,6 +113,17 @@ export const STYLES: Record<StationStyle, StyleSpec> = {
       for (const x of [-2.25, -0.75, 0.75, 2.25]) k.add(box(0.05, 3.1, 0.07, 0.006), C.alu, { p: [x, 1.55, 0] }, 'metal').add(box(0.07, 0.04, 0.6, 0.008), C.dark, { p: [x, 0.02, 0] })
     },
   },
+  // Framed papers hung on the wall itself.
+  gallery: {
+    size: [4.3, 0.12], height: 2.95, color: C.dark, panels: GALLERY.map(x => ({ kind: 'poster' as const, w: 1.24, h: 1.72, x, y: 1.92, z: 0.075 })),
+    draw: (k, color) => {
+      for (const x of GALLERY) {
+        k.add(box(1.34, 1.82, 0.06, 0.008), color, { p: [x, 1.92, 0.035] })
+        // Picture light over each frame.
+        k.add(box(0.5, 0.035, 0.05, 0.008), C.alu, { p: [x, 2.92, 0.2] }, 'metal').add(box(0.03, 0.03, 0.2, 0.004), C.alu, { p: [x, 2.94, 0.1] }, 'metal').add(box(0.46, 0.012, 0.03, 0.003), '#fff1d8', { p: [x, 2.9, 0.2] }, 'glow')
+      }
+    },
+  },
   // Portrait display.
   totem: {
     size: [0.75, 0.4], height: 3.2, color: C.dark, panels: [{ kind: 'screen', list: true, w: 1.3, h: 2.25, x: 0, y: 1.9, z: 0.09 }],
@@ -141,8 +154,10 @@ export const PLOTS: Plot[] = [
   { x: -5.0, z: 7.0, yaw: 0.45, door: { x: -3.7, z: 8.2 } },
   { x: -1.0, z: 7.0, yaw: 0.35, door: { x: 0.4, z: 7.9 } },
   // Spare plots for future work.
-  { x: 11.4, z: -2.9, yaw: -0.2, door: { x: 11.0, z: -1.2 } },
+  { x: 11.4, z: -2.3, yaw: -0.2, door: { x: 11.0, z: -0.6 } },
   { x: 11.4, z: 2.6, yaw: -0.2, door: { x: 11.0, z: 4.2 } },
+  // 11: the back wall, for the gallery.
+  { x: 4.5, z: -9.0, yaw: 0, door: { x: 4.5, z: -6.7 } },
 ]
 
 export function solidFor(style: StationStyle, p: Plot, y: number): Solid {

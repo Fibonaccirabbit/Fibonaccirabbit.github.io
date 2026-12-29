@@ -38,6 +38,12 @@ export class Go2 {
     this.legs = LEGS.map(l => new Chain(model, ['hip', 'thigh', 'calf'].map(j => `${l}_${j}_joint`), 0, new THREE.Vector3(0, 0, -0.213)))
   }
   teleport(p: P2, yaw: number) { this.pos = { ...p }; this.yaw = yaw; this.gait.reset({ x: p.x / M, z: p.z / M }, yaw); this.y = groundM(p.x / M, p.z / M) + STAND }
+  mirror(o: Go2) {
+    this.pos = { ...o.pos }; this.vel = { ...o.vel }; this.yaw = o.yaw; this.yawRate = o.yawRate; this.speed = o.speed; this.y = o.y; this.pitch = o.pitch; this.roll = o.roll; this.twist = o.twist; this.sitNow = o.sitNow
+    this.gait.mirror(o.gait)
+    this.model.poseFrom(o.model)
+  }
+  follow(points: P2[] | null) { this.cursor = points && points.length > 1 ? new PathCursor(points) : null }
   play(trick: Trick) { this.trick = trick; this.trickT = 0; this.cursor = null; this.sit = false }
   /** Keep a comfortable distance behind the guide. */
   needsPath(leader: P2) { return dist2(this.pos, leader) > 2.1 }

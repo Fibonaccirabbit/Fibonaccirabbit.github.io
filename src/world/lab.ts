@@ -1,9 +1,10 @@
 // The lab itself: concrete hall with two walls, marked delivery lane, stair-and-ramp test platform,
 // workstations built from content/world.json and a few props.
 import * as THREE from 'three'
-import { box, C, cyl, Kit, puck, torus, withWorldShader, type P2 } from './kit'
+import { box, C, cyl, Kit, withWorldShader, type P2 } from './kit'
 import { BOARD, RAMP, ROAD, STEPS, TERRACE, heightAt, type Solid } from './nav'
 import { BENCH } from './arm'
+import { drawGoal } from './ball'
 import { concreteMaterial } from './robots/look'
 import { STOPS, TABLE, tableAt } from './robots/stretch'
 import { listMesh, sheetMesh, type Sheet } from './sheets'
@@ -17,7 +18,6 @@ export const PLATFORM_TOUR: P2[] = [{ x: -6.6, z: -4.6 }, { x: -4.4, z: -6.3 }, 
 /** Haze around the lab by day and at night: the page background of the light and dark themes. */
 export const HALL = '#f8f9fa', HALL_NIGHT = '#0d1117'
 const WALL_H = 5.4, X0 = -BOARD.hx - 0.1, Z0 = -BOARD.hz - 0.1
-const GANTRY = { x: -1.35, z: 1.0, w: 2.3, h: 3.7 }
 
 function ringShape(grow: number, width: number) {
   const outline = (w: number, d: number, r: number, path: THREE.Path) => {
@@ -103,9 +103,8 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
     }
     k.add(box(0.035, 1.15, 0.05, 0.004), C.white, { p: at(0.05), r: [0, ry, 0] })
   }
-  // Extinguisher and socket boxes.
+  // Extinguisher.
   k.add(cyl(0.13, 0.13, 0.62, 18), C.red, { p: [X0 + 0.2, 1.1, 4.95] }).add(cyl(0.05, 0.1, 0.12, 14), C.dark, { p: [X0 + 0.2, 1.46, 4.95] }).add(box(0.02, 0.4, 0.4, 0.004), C.red, { p: [X0 + 0.04, 2.2, 4.95] })
-  for (const x of [0.6, 4.7, 8.8]) k.add(box(0.3, 0.42, 0.1, 0.012), C.white, { p: [x, 2.0, Z0 + 0.08] }).add(cyl(0.03, 0.03, 2.5, 8), C.alu, { p: [x, 3.4, Z0 + 0.06] }, 'metal')
 
   // ── Delivery lane and handover tables ──
   for (const g of [ROAD.w, -ROAD.w]) k.add(ringShape(g, 0.075), C.safety, { p: [0, 0.007, 0] })
@@ -135,25 +134,15 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   for (let i = 0; i < 9; i++) { const x = RAMP.x0 + 0.2 + i * 0.4; k.add(box(0.05, 0.014, RAMP.z1 - RAMP.z0 - 0.3, 0.003), '#5f6a73', { p: [x, heightAt(x, rz) + 0.004, rz], r: [0, 0, -slope] }) }
   for (const z of [RAMP.z0 + 0.05, RAMP.z1 - 0.05]) k.add(box(3.72, 0.012, 0.08, 0.003), C.safety, { p: [(RAMP.x0 + RAMP.x1) / 2, 0.505, z], r: [0, 0, -slope] })
 
-  // ── Centre: rubber test mat with a cross, and a safety gantry ──
+  // ── Centre: rubber test mat with a cross, and a football goal ──
   k.add(box(3.7, 0.02, 3.7, 0.006), C.arena, { p: [CENTER.x, 0.008, CENTER.z] })
   for (const s of [-1, 1]) { tape(3.55, 0.05, CENTER.x, CENTER.z + s * 1.75, C.white, 0.021); tape(0.05, 3.55, CENTER.x + s * 1.75, CENTER.z, C.white, 0.021) }
   tape(0.5, 0.04, CENTER.x, CENTER.z, C.white, 0.021); tape(0.04, 0.5, CENTER.x, CENTER.z, C.white, 0.021)
-  for (const s of [-1, 1]) {
-    const z = GANTRY.z + s * GANTRY.w / 2
-    k.add(box(0.1, GANTRY.h, 0.1, 0.01), C.alu, { p: [GANTRY.x, GANTRY.h / 2, z] }, 'metal').add(box(1.3, 0.09, 0.1, 0.01), C.alu, { p: [GANTRY.x, 0.14, z] }, 'metal')
-    for (const e of [-1, 1]) {
-      k.add(box(0.07, 0.95, 0.07, 0.008), C.alu, { p: [GANTRY.x + e * 0.3, 0.5, z], r: [0, 0, e * 0.72] }, 'metal').add(puck(0.075, 0.05, 0.012), C.rubber, { p: [GANTRY.x + e * 0.58, 0.075, z], r: [Math.PI / 2, 0, 0] })
-      solids.push({ x: GANTRY.x + e * 0.42, z, hx: 0.25, hz: 0.1, y0: 0, y1: 0.3 })
-    }
-    solids.push({ x: GANTRY.x, z, r: 0.08, y0: 0, y1: GANTRY.h })
-  }
-  k.add(box(0.12, 0.16, GANTRY.w + 0.3, 0.012), C.safety, { p: [GANTRY.x, GANTRY.h + 0.05, GANTRY.z] }).add(box(0.2, 0.24, 0.3, 0.02), C.dark, { p: [GANTRY.x, GANTRY.h - 0.12, GANTRY.z] })
-    .add(cyl(0.012, 0.012, 0.75, 6), C.dark, { p: [GANTRY.x, GANTRY.h - 0.6, GANTRY.z] }).add(torus(0.06, 0.014), C.steel, { p: [GANTRY.x, GANTRY.h - 1.03, GANTRY.z] }, 'metal')
+  drawGoal(k, solids)
 
   // ── Props ──
   const prop = (x: number, z: number, hx: number, hz: number, y1: number) => solids.push({ x, z, hx, hz, y0: 0, y1 })
-  for (const [x, z] of [[0.75, -4.6], [0.75, -7.75], [-8.3, -1.95]]) {
+  for (const [x, z] of [[0.75, -4.6], [0.75, -7.75], [-10.4, -2.6]]) {
     k.add(box(0.36, 0.03, 0.36, 0.01), '#ee6a22', { p: [x, 0.015, z] }).add(cyl(0.03, 0.13, 0.6, 20), '#ee6a22', { p: [x, 0.32, z] }).add(cyl(0.066, 0.094, 0.16, 20), C.white, { p: [x, 0.36, z] })
     solids.push({ x, z, r: 0.18, y0: 0, y1: 0.6 })
   }

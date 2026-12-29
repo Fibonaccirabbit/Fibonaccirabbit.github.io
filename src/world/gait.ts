@@ -33,6 +33,10 @@ export class Gait {
   reset(p: P2, yaw: number) {
     this.feet.forEach((f, i) => { this.place(f.pos, i, p.x, p.z, yaw); f.yaw = yaw; f.swinging = false })
   }
+  mirror(o: Gait) {
+    this.phase = o.phase; this.active = o.active; this.weight = o.weight
+    this.feet.forEach((f, i) => { const k = o.feet[i]; f.pos.copy(k.pos); f.from.copy(k.from); f.to.copy(k.to); f.yaw = k.yaw; f.swinging = k.swinging; f.s = k.s; f.fromYaw = k.fromYaw; f.toYaw = k.toYaw })
+  }
   /** Predicted next contacts, drawn in robot vision. */
   upcoming(i: number) { const f = this.feet[i]; return f.swinging ? f.to : f.pos }
 

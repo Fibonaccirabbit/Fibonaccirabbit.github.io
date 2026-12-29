@@ -26,7 +26,7 @@ export class RobotModel {
     const [gltf, infos] = await Promise.all([loader.loadAsync(`${url}.glb`), fetch(`${url}.json`).then(r => r.json() as Promise<JointInfo[]>)])
     return new RobotModel(gltf.scene, infos, paint)
   }
-  constructor(scene: THREE.Group, infos: JointInfo[], paint: (name: string) => THREE.Material) {
+  constructor(scene: THREE.Object3D, private infos: JointInfo[], paint: (name: string) => THREE.Material, ghost = false) {
     this.base.quaternion.copy(TO_THREE)
     this.root.add(this.base)
     this.base.add(...scene.children)
@@ -35,15 +35,30 @@ export class RobotModel {
       if (o.name) this.links.set(o.name, o)
       if (!(o instanceof THREE.Mesh)) return
       const old = o.material as THREE.Material
-      if (!painted.has(old.name)) painted.set(old.name, withWorldShader(paint(old.name), 0))
+      if (!painted.has(old.name)) painted.set(old.name, ghost ? paint(old.name) : withWorldShader(paint(old.name), 0, true))
       o.material = painted.get(old.name)!
       o.material.shadowSide = THREE.BackSide
-      o.castShadow = o.receiveShadow = true
+      o.castShadow = o.receiveShadow = !ghost
     })
     for (const info of infos) {
       const node = this.links.get(info.link)
       if (node) this.joints.set(info.name, { ...info, node, rest: node.quaternion.clone(), origin: node.position.clone(), dir: new THREE.Vector3(...info.axis).normalize(), q: 0 })
     }
+  }
+  /** A second body of the same robot, sharing its meshes, drawn with one material. */
+  ghost(material: THREE.Material) {
+    const scene = new THREE.Group()
+    for (const c of this.base.children) scene.add(c.clone())
+    for (const j of this.joints.values()) { const n = scene.getObjectByName(j.link)!; n.quaternion.copy(j.rest); n.position.copy(j.origin) }
+    const copy = new RobotModel(scene, this.infos, () => material, true)
+    copy.root.scale.copy(this.root.scale)
+    copy.poseFrom(this)
+    return copy
+  }
+  /** Take over the pose of another body of the same robot. */
+  poseFrom(o: RobotModel) {
+    this.root.position.copy(o.root.position); this.root.quaternion.copy(o.root.quaternion)
+    for (const [name, j] of this.joints) { const k = o.joints.get(name)!; j.q = k.q; j.node.quaternion.copy(k.node.quaternion); j.node.position.copy(k.node.position) }
   }
   get(name: string) { return this.joints.get(name)?.q ?? 0 }
   /** Point in world space -> base frame, in metres. */

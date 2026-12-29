@@ -36,6 +36,7 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
   const [visited, setVisited] = useState<Set<string>>(new Set())
   const [bubbles, setBubbles] = useState<Record<Speaker, Bubble>>({ guide: null, cart: null })
   const [placed, setPlaced] = useState(0)
+  const [goals, setGoals] = useState(0)
   const [layers, setLayers] = useState<Record<Layer, boolean>>(() => Object.fromEntries(LAYERS.map(l => [l, true])) as Record<Layer, boolean>)
   const [tip, setTip] = useState(true)
   const timers = useRef<Partial<Record<Speaker, number>>>({})
@@ -68,6 +69,7 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
       if (e.type === 'close') callbacks.current.onClose(e.on)
       if (e.type === 'hover') setHover(e.place)
       if (e.type === 'placed') setPlaced(e.count)
+      if (e.type === 'goal') setGoals(e.count)
       if (e.type === 'tap' && e.what === 'cart') speak('cart', { key: 'cart' }, 7000)
     }
     const forced = new URLSearchParams(location.search).get('tier')
@@ -107,7 +109,7 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
   useEffect(() => { nightNow.current = night; engine.current?.setNight(night) }, [night])
   useEffect(() => { if (scene.current !== stations) { scene.current = stations; engine.current?.setSheets(stations) } }, [stations, ready])
   useEffect(() => { if (engine.current) engine.current.layers = layers }, [layers])
-  useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), duck: t('world.det.duck'), crate: t('world.det.crate'), block: t('world.det.block') } }, [t, ready])
+  useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), duck: t('world.det.duck'), crate: t('world.det.crate'), block: t('world.det.block'), ball: t('world.det.ball') } }, [t, ready])
   useEffect(() => {
     engine.current?.setExpanded(expanded)
     document.documentElement.style.overflow = expanded ? 'hidden' : ''
@@ -173,10 +175,16 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
           <div aria-hidden="true">{Array.from({ length: 10 }, (_, i) => <span key={i} ref={anchor(`det:${i}`)} className="rw-det" />)}</div>
 
           {vision && (
+            <div className="rw-readout" aria-hidden="true">
+              <b ref={anchor('state')} className="rw-state" />
+              {Array.from({ length: 6 }, (_, i) => <span key={i}>J{i + 1}<b ref={anchor(`q:${i}`)} /></span>)}
+            </div>
+          )}
+          {vision && (
             <div className="rw-vision">
               <div className="rw-pip" ref={el => { if (engine.current) engine.current.pip = el }}><span>{t('world.headCam')}</span></div>
               <div className="rw-layers">
-                {LAYERS.map(l => <button key={l} type="button" data-layer={l} aria-pressed={layers[l]} onClick={() => setLayers(o => ({ ...o, [l]: !o[l] }))}>{t(`world.layers.${l}`)}</button>)}
+                {LAYERS.map(l => <button key={l} type="button" data-layer={l} aria-pressed={layers[l]} onClick={() => { if (l === 'joints' && engine.current) engine.current.jointsAsked = true; setLayers(o => ({ ...o, [l]: !o[l] })) }}>{t(`world.layers.${l}`)}</button>)}
               </div>
             </div>
           )}
@@ -191,7 +199,7 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
             </div>
           </div>
           <div className="rw-foot">
-            {visited.size > 0 && <p className="rw-count">{t('world.visited', { n: visited.size, total })}</p>}
+            {(visited.size > 0 || goals > 0) && <p className="rw-count">{[visited.size > 0 && t('world.visited', { n: visited.size, total }), goals > 0 && t('world.goals', { n: goals })].filter(Boolean).join(' · ')}</p>}
             {tip && !visited.size && <p className="rw-tip">{t(touch ? 'world.tipTouch' : 'world.tip')}</p>}
             <p className="rw-note">{t('world.note')}</p>
           </div>
@@ -202,7 +210,7 @@ export default function WorldStage({ places, owner, root, night, vision, setVisi
           {open === ARM_PLACE && (
             <section className="rw-card rw-card-small" role="dialog" aria-label={t('world.arm')} data-place={ARM_PLACE}>
               <header><h2>{t('world.armTitle')}</h2><button type="button" className="rw-icon" onClick={close} aria-label={t('world.close')}><FaTimes /></button></header>
-              <div className="rw-card-body"><p>{t('world.armBody')}</p><p className="rw-meta" data-placed={placed}>{t('world.armCount', { n: placed })}</p></div>
+              <div className="rw-card-body"><p>{t('world.armBody')}</p><p className="rw-meta" data-placed={placed}>{t('world.armCount', { n: placed })}</p><button type="button" className="rw-stack" onClick={() => engine.current?.stack()}>{t('world.stack')}</button></div>
             </section>
           )}
         </>

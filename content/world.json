@@ -2,14 +2,12 @@
   "headline": { "en": "Robotics / Embodied AI", "zh": "机器人 / 具身智能" },
   "hide": ["publication:mapf-world-ral-2026", "project:mapf-world", "project:slaw-nav", "project:hsru"],
   "places": [
-    { "id": "navigation", "style": "wallscreen", "label": { "en": "Navigation", "zh": "导航与定位" }, "items": ["publication:slaw-nav-icann-2026", "publication:h-ligo-icic-2026"] },
-    { "id": "perception", "style": "optics", "label": { "en": "Perception", "zh": "感知与信号" }, "items": ["publication:mcga-icic-2026", "publication:hsru-ispp-2024", "publication:cvan-jbhi-2025"] },
-    { "id": "devices", "style": "racks", "label": { "en": "Robots & Devices", "zh": "机器人与端侧" }, "items": ["project:medical-delivery-robot", "project:edge-fatigue-detection", "project:openharmony-xr-cabin"] },
-    { "id": "experience", "style": "desk", "label": { "en": "Experience", "zh": "经历" }, "items": ["experience:*", "reviewing:*"] },
-    { "id": "education", "style": "whiteboard", "label": { "en": "Education", "zh": "教育" }, "items": ["education:*"] },
-    { "id": "awards", "style": "cabinet", "label": { "en": "Awards", "zh": "获奖" }, "items": ["awards:*"] },
-    { "id": "papers", "style": "posters", "label": { "en": "More Papers", "zh": "更多论文" }, "items": ["publication:rest", "project:rest"] },
-    { "id": "blog", "style": "totem", "label": { "en": "Blog", "zh": "博客" }, "items": ["article:*"] },
-    { "id": "about", "style": "counter", "label": { "en": "Contact", "zh": "联系我" }, "items": ["profile"] }
+    { "id": "papers", "style": "gallery", "plot": 11, "label": { "en": "Papers", "zh": "论文" }, "items": ["publication:rest"] },
+    { "id": "projects", "style": "racks", "plot": 3, "label": { "en": "Projects", "zh": "项目" }, "items": ["project:rest"] },
+    { "id": "experience", "style": "desk", "plot": 9, "label": { "en": "Experience", "zh": "经历" }, "items": ["experience:*", "reviewing:*"] },
+    { "id": "education", "style": "whiteboard", "plot": 4, "label": { "en": "Education", "zh": "教育" }, "items": ["education:*"] },
+    { "id": "awards", "style": "cabinet", "plot": 5, "label": { "en": "Awards", "zh": "获奖" }, "items": ["awards:*"] },
+    { "id": "blog", "style": "totem", "plot": 6, "label": { "en": "Blog", "zh": "博客" }, "items": ["article:*"] },
+    { "id": "about", "style": "counter", "plot": 8, "label": { "en": "Contact", "zh": "联系我" }, "items": ["profile"] }
   ]
 }
