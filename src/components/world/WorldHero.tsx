@@ -1,5 +1,6 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
+import { useColorMode } from '@chakra-ui/react'
 import { useTranslation } from 'react-i18next'
 import { FaChevronDown, FaEnvelope, FaGithub } from 'react-icons/fa'
 import { SiGooglescholar } from 'react-icons/si'
@@ -31,6 +32,7 @@ export default function WorldHero() {
   const { t, i18n } = useTranslation()
   const { siteOwner, siteConfig } = useLocalizedData()
   const world = useMemo(() => getWorld(i18n.language), [i18n.language])
+  const { colorMode } = useColorMode()
   const root = useRef<HTMLElement>(null)
   const [mode, setMode] = useState<'wait' | 'ask' | '3d' | 'still'>('wait')
   const [failed, setFailed] = useState(false)
@@ -60,6 +62,14 @@ export default function WorldHero() {
       clearTimeout(timer)
     }
   }, [])
+  // The site's bar goes dark together with robot vision, while the hero is under it.
+  useEffect(() => {
+    const el = root.current, html = document.documentElement
+    if (!vision || !el) return
+    const io = new IntersectionObserver(([e]) => { html.toggleAttribute('data-hero-vision', e.isIntersecting) }, { rootMargin: '-80px 0px 0px 0px' })
+    io.observe(el)
+    return () => { io.disconnect(); html.removeAttribute('data-hero-vision') }
+  }, [vision])
   const fail = useCallback(() => { setFailed(true); setMode('still'); setReady(false); setExpanded(false); setVision(false) }, [])
   const toContent = () => {
     setExpanded(false)
@@ -79,7 +89,7 @@ export default function WorldHero() {
       {mode === '3d' && (
         <Guard onError={fail}>
           <Suspense fallback={null}>
-            <WorldStage places={world.places} owner={siteOwner.name.display} root={root} vision={vision} setVision={setVision} expanded={expanded} setExpanded={setExpanded} onReady={() => setReady(true)} onClose={setNear} onFail={fail} />
+            <WorldStage places={world.places} owner={siteOwner.name.display} root={root} night={colorMode === 'dark'} vision={vision} setVision={setVision} expanded={expanded} setExpanded={setExpanded} onReady={() => setReady(true)} onClose={setNear} onFail={fail} />
           </Suspense>
         </Guard>
       )}

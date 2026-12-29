@@ -31,6 +31,7 @@ const Navbar: React.FC = () => {
   return (
     <Box
       as="nav"
+      className="site-nav"
       py={4}
       borderBottom="1px solid"
       borderColor="var(--border-color)"

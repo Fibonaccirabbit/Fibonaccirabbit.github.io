@@ -24,6 +24,10 @@
 
     SITE_URL=http://127.0.0.1:4173 node scripts/make-world-poster.mjs
 
+## 配色
+
+网站默认浅色，首屏颜色取自 `src/styles/globals.css` 的变量。深色主题下实验室自动切到夜间灯光（`engine.ts` 的 `updateNight`）；开机器人视角时顶栏一起变深。
+
 ## 检查
 
     SITE_URL=http://127.0.0.1:4173 SHOTS=/某个目录 npm run test:world

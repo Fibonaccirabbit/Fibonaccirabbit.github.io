@@ -14,8 +14,8 @@ export interface PlacedStation { id: string; group: THREE.Group; plot: Plot; top
 
 export const CENTER = { x: ROAD.cx, z: ROAD.cz }
 export const PLATFORM_TOUR: P2[] = [{ x: -6.6, z: -4.6 }, { x: -4.4, z: -6.3 }, { x: 0.9, z: -5.6 }]
-/** Bright haze around the lab; the page uses the same colour. */
-export const HALL = '#e6ebee'
+/** Haze around the lab by day and at night: the page background of the light and dark themes. */
+export const HALL = '#f8f9fa', HALL_NIGHT = '#0d1117'
 const WALL_H = 5.4, X0 = -BOARD.hx - 0.1, Z0 = -BOARD.hz - 0.1
 const GANTRY = { x: -1.35, z: 1.0, w: 2.3, h: 3.7 }
 
@@ -195,7 +195,7 @@ export function buildLab(scene: THREE.Group, places: LabPlace[]) {
   scene.add(k.build())
   /** New text (another language) on every screen and poster. */
   const setSheets = (next: { id: string; sheets: Sheet[] }[]) => { for (const r of refresh) { const p = next.find(n => n.id === r.id); if (p) r.set(p.sheets) } }
-  return { solids, stations, setSheets, dusk: dusk.material }
+  return { solids, stations, setSheets, dusk: dusk.material, sky }
 }
 
 /** Plastic Euro container centred at x, y, z. */

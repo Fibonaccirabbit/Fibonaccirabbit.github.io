@@ -2,14 +2,14 @@
 // place ids and listens to events.
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { C, clamp, damp, dist2, Kit, materials, visionUniforms, type P2 } from './kit'
+import { C, clamp, damp, dist2, lerp, Kit, materials, visionUniforms, type P2 } from './kit'
 import { BOARD, heightAt, NavGrid, PathCursor, type PlanOptions, type Solid } from './nav'
 import { ArmBench, BENCH, type Block } from './arm'
 import { Post } from './post'
 import { Rig } from './rig'
 import { STYLES } from './stations'
 import type { Sheet } from './sheets'
-import { buildLab, CENTER, HALL, PLATFORM_TOUR, tote, type LabPlace, type PlacedStation } from './lab'
+import { buildLab, CENTER, HALL, HALL_NIGHT, PLATFORM_TOUR, tote, type LabPlace, type PlacedStation } from './lab'
 import { Duck } from './robots/duck'
 import { Go2, type Trick } from './robots/go2'
 import { armPaint, labEnvironment, robotPaint } from './robots/look'
@@ -66,6 +66,10 @@ export class World {
   private scene = new THREE.Scene()
   private post: Post | null = null
   private sun = new THREE.DirectionalLight('#fff3df', 2.75)
+  private rim = new THREE.DirectionalLight('#a9c8ff', 0.7)
+  private lamps: THREE.SpotLight[] = []
+  private sky: THREE.MeshStandardMaterial
+  private night = { goal: 0, now: -1 }
   private nav: NavGrid
   private solids: Solid[]
   private stations: PlacedStation[]
@@ -140,9 +144,16 @@ export class World {
     this.scene.environmentIntensity = 0.52
     this.scene.background = new THREE.Color(HALL)
     this.scene.fog = new THREE.Fog(HALL, 46, 88)
-    const rim = new THREE.DirectionalLight('#a9c8ff', 0.7)
-    rim.position.set(14, 9, -6)
-    this.scene.add(rim)
+    this.rim.position.set(14, 9, -6)
+    this.scene.add(this.rim)
+    // Evening lamps over the test mat, the arm bench, the platform and the racks; off by day.
+    for (const [x, z, y, angle] of [[CENTER.x, CENTER.z, 0, 0.5], [BENCH.x, BENCH.z, BENCH.top, 0.36], [-7.2, -5.6, 1, 0.5], [6.6, -6.6, 1, 0.5], [-11.2, 3, 1, 0.5]]) {
+      const l = new THREE.SpotLight('#ffdcae', 0, 16, angle, 0.85, 1.6)
+      l.position.set(x, 9, z + 1.2)
+      l.target.position.set(x, y, z)
+      this.lamps.push(l)
+      this.scene.add(l, l.target)
+    }
     this.sun.position.set(6, 22, 11)
     this.sun.castShadow = true
     Object.assign(this.sun.shadow.camera, { left: -16, right: 16, top: 12, bottom: -12, near: 4, far: 48 })
@@ -157,6 +168,7 @@ export class World {
     this.solids = lab.solids
     this.setSheets = lab.setSheets
     this.dusk = lab.dusk
+    this.sky = lab.sky
     this.stations = lab.stations
     this.nav = new NavGrid(this.solids)
     root.add(this.guide.model.root, this.dog.model.root, this.duck.model.root, this.cart.model.root, this.arm.root, ...this.cart.parcels.map(p => p.mesh))
@@ -293,6 +305,8 @@ export class World {
   setAnchor(id: string, el: HTMLElement | null) { if (el) this.anchors.set(id, el); else this.anchors.delete(id) }
   setExpanded(on: boolean) { this.expanded = on; this.canvas.style.touchAction = on ? 'none' : 'pan-y' }
   setVision(on: boolean) { this.vision = on }
+  /** Dark theme: evening in the lab. */
+  setNight(on: boolean, jump = false) { this.night.goal = on ? 1 : 0; if (jump) this.night.now = -1 }
   /** Give the guide a goal; it plans and walks there by itself. */
   visit(place: string) { this.current = place; this.command(this.visiting(place)) }
   /** Skip the walk: show the place now, the guide keeps coming. */
@@ -802,12 +816,27 @@ export class World {
     r.setViewport(0, 0, this.size.w, this.size.h)
   }
 
+  private hall = new THREE.Color(HALL)
+  private updateNight(dt: number) {
+    const n = this.night, k = n.now < 0 ? n.goal : Math.abs(n.goal - n.now) < 0.004 ? n.goal : damp(n.now, n.goal, 5, dt)
+    if (k === n.now) return
+    n.now = k
+    this.hall.set(HALL).lerp(new THREE.Color(HALL_NIGHT), k)
+    this.sun.intensity = lerp(2.75, 0.62, k)
+    this.sun.color.set('#fff3df').lerp(new THREE.Color('#8fb0f0'), k)
+    this.rim.intensity = lerp(0.7, 0.5, k)
+    this.scene.environmentIntensity = lerp(0.52, 0.1, k)
+    for (const l of this.lamps) l.intensity = 150 * k
+    this.sky.emissive.set('#ffffff').lerp(new THREE.Color('#1d3358'), k)
+  }
+
   private updateVision(dt: number) {
     const u = visionUniforms, g = this.guide
     this.visionT = clamp(this.visionT + (this.vision ? dt / 1.7 : -dt / 0.55), 0, 1)
     const on = this.visionT
     u.uVOn.value = on > 0 ? 1 : 0
-    ;(this.scene.background as THREE.Color).set(HALL).lerp(NIGHT, clamp(on * 1.6, 0, 1))
+    this.updateNight(dt)
+    ;(this.scene.background as THREE.Color).copy(this.hall).lerp(NIGHT, clamp(on * 1.6, 0, 1))
     this.dusk.color.copy(this.scene.background as THREE.Color)
     ;(this.scene.fog as THREE.Fog).color.copy(this.scene.background as THREE.Color)
     u.uVRadius.value = on >= 1 ? 1e4 : Math.pow(on, 2.1) * 75

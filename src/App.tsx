@@ -1,10 +1,14 @@
-import { ChakraProvider } from '@chakra-ui/react'
+import { ChakraProvider, createLocalStorageManager } from '@chakra-ui/react'
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
 import { siteConfig } from './site.config'
 import { getTemplate, getResolvedSlots, SlotProvider } from './templates'
 import './styles/globals.css'
 import './i18n'
 import ArticleDetail from './components/ArticleDetail'
+
+// Chakra stores the default on a first visit, so older visits hold "dark" without anyone having chosen it.
+// A new key lets everyone start with the light default; the toggle still remembers a choice.
+const colorModeManager = createLocalStorageManager('termhub-color-mode')
 
 function App() {
   const features = siteConfig.features as Record<string, boolean>
@@ -15,7 +19,7 @@ function App() {
   const { layout: TemplateLayout, pages, theme } = template
 
   return (
-    <ChakraProvider theme={theme}>
+    <ChakraProvider theme={theme} colorModeManager={colorModeManager}>
       <SlotProvider slots={slots}>
         <Router basename={import.meta.env.BASE_URL}>
           <TemplateLayout>

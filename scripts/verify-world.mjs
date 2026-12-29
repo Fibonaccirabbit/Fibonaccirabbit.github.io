@@ -258,6 +258,33 @@ const scenarios = {
     await s.page.waitForSelector('[data-publication-id="mapf-world-ral-2026"]')
     await s.done()
   },
+  'the site bar, the hero and the lab share one theme': async () => {
+    const s = await open(DESKTOP)
+    const look = () => s.page.evaluate(() => ({ theme: document.documentElement.dataset.theme, bar: getComputedStyle(document.querySelector('nav.site-nav')).backgroundColor, page: getComputedStyle(document.body).backgroundColor, night: window.__world.night.now }))
+    const light = await look()
+    assert.equal(light.theme, 'light', 'light is the default')
+    assert.equal(light.bar, light.page)
+    assert.equal(light.night, 0)
+    await s.page.locator('.rw-eye').click()
+    await wait(s.page, 700)
+    assert.equal((await look()).bar, 'rgb(11, 17, 23)', 'the bar goes dark with robot vision')
+    await s.page.evaluate(() => scrollTo({ top: innerHeight * 1.5, behavior: 'instant' }))
+    await wait(s.page, 900)
+    assert.equal((await look()).bar, light.bar, 'and comes back over the ordinary page')
+    await s.page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+    await s.page.locator('.rw-eye').click()
+    await s.page.getByRole('button', { name: 'Toggle color mode' }).click()
+    await wait(s.page, 2200)
+    const dark = await look()
+    assert.equal(dark.theme, 'dark')
+    assert.equal(dark.bar, dark.page)
+    assert.equal(dark.night, 1, 'the lab is dimmed')
+    await s.shot('17-desktop-dark-theme')
+    await s.page.reload()
+    await s.page.waitForSelector('.rw-ready', { timeout: 20000 })
+    assert.equal((await look()).theme, 'dark', 'the choice is remembered')
+    await s.done()
+  },
   'other pages do not load the 3D chunk': async () => {
     for (const path of ['/publications', '/articles', '/experience', '/projects']) {
       const s = await open(DESKTOP, { path, ready: false })

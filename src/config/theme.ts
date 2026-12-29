@@ -33,7 +33,7 @@ export const terminalPalette = {
     success:   dk ? '#a3be8c' : '#34744e',
     warning:   dk ? '#d08770' : '#b35a2e',
     secondary: dk ? '#9099ab' : '#556582',
-    muted:     dk ? '#627089' : '#9bb0ca',
+    muted:     dk ? '#627089' : '#5f718a',
     /** Touch bar background */
     touchBar:  dk ? '#252b35' : '#e2e6ee',
     /** Tab bar background */

@@ -22,6 +22,17 @@
   --hover-color: #21262d;
 }
 
+/* The 3D hero turns dark for robot vision; the bar above it follows. */
+.site-nav { transition: background-color .4s, border-color .4s; }
+html[data-hero-vision] .site-nav {
+  --bg-color: #0b1117;
+  --text-color: #eef2f4;
+  --accent-color: #7de0d2;
+  --secondary-text: #a9b4bc;
+  --border-color: #24303a;
+  --hover-color: #1a242d;
+}
+
 * {
   margin: 0;
   padding: 0;

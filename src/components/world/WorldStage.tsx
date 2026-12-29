@@ -11,6 +11,7 @@ interface Props {
   places: WorldPlace[]
   owner: string
   root: RefObject<HTMLElement>
+  night: boolean
   vision: boolean
   setVision: (f: (v: boolean) => boolean) => void
   expanded: boolean
@@ -24,7 +25,7 @@ declare global { interface Window { __world?: World } }
 const SPEAKERS: Speaker[] = ['guide', 'cart']
 type Bubble = { key: string; place?: string } | null
 
-export default function WorldStage({ places, owner, root, vision, setVision, expanded, setExpanded, onReady, onClose, onFail }: Props) {
+export default function WorldStage({ places, owner, root, night, vision, setVision, expanded, setExpanded, onReady, onClose, onFail }: Props) {
   const { t } = useTranslation()
   const host = useRef<HTMLDivElement>(null)
   const engine = useRef<World | null>(null)
@@ -39,6 +40,7 @@ export default function WorldStage({ places, owner, root, vision, setVision, exp
   const [tip, setTip] = useState(true)
   const timers = useRef<Partial<Record<Speaker, number>>>({})
   const byKeyboard = useRef(false)
+  const nightNow = useRef(night)
   const callbacks = useRef({ onReady, onClose, onFail })
   callbacks.current = { onReady, onClose, onFail }
   const touch = useMemo(() => matchMedia('(pointer: coarse)').matches, [])
@@ -80,6 +82,7 @@ export default function WorldStage({ places, owner, root, vision, setVision, exp
         const w = await World.create(host.current!, scene.current, onEvent, forced === null ? undefined : Number(forced))
         if (!alive) { w.dispose(); return }
         engine.current = world = w
+        w.setNight(nightNow.current, true)
         if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug3d')) window.__world = w
         await w.warmUp()
         if (alive) { warm = true; sync() }
@@ -101,6 +104,7 @@ export default function WorldStage({ places, owner, root, vision, setVision, exp
   }, [speak])
 
   useEffect(() => { engine.current?.setVision(vision) }, [vision])
+  useEffect(() => { nightNow.current = night; engine.current?.setNight(night) }, [night])
   useEffect(() => { if (scene.current !== stations) { scene.current = stations; engine.current?.setSheets(stations) } }, [stations, ready])
   useEffect(() => { if (engine.current) engine.current.layers = layers }, [layers])
   useEffect(() => { if (engine.current) engine.current.detectionNames = { cart: t('world.det.cart'), dog: t('world.det.dog'), duck: t('world.det.duck'), crate: t('world.det.crate'), block: t('world.det.block') } }, [t, ready])
