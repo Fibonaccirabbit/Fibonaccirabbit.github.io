@@ -5,7 +5,8 @@ import { clamp, damp, dist2, SIGNAL, type P2 } from './kit'
 import { ArmBench, BENCH } from './arm'
 import { heightAt, type PathCursor } from './nav'
 import type { Gait } from './gait'
-import type { Chain, RobotModel } from './robots/model'
+import type { RobotModel } from './robots/model'
+import type { SO101 } from './robots/so101'
 
 export type Layer = 'lidar' | 'boxes' | 'joints' | 'plan' | 'futures'
 export const LAYERS: Layer[] = ['lidar', 'boxes', 'joints', 'plan', 'futures']
@@ -235,7 +236,7 @@ export class ArmGhost {
   tip = new Trail(SIGNAL, 0.03, 120)
   private look = look(0.14, 0.8, 0.75)
   private body: RobotModel
-  private ik: Chain
+  private ik: SO101
   private strobes: { body: RobotModel; look: Look; at: number }[]
   private cube: THREE.Mesh
   private last = -1
@@ -279,7 +280,7 @@ export class ArmGhost {
     const s = samples[goal], p = this.arm.toWorld(s.tip)
     this.cube.visible = s.carry
     this.cube.position.set(p.x - BENCH.x, p.y + 0.01, p.z - BENCH.z)
-    this.cube.rotation.y = this.arm.jawAngle(s.tip.a, s.roll)
+    this.cube.rotation.y = s.roll
     setOpacity(this.look, this.body, this.alpha)
     for (const k of this.strobes) setOpacity(k.look, k.body, goal >= k.at * (n - 1) && progress < k.at ? this.alpha : 0)
     this.tip.end(goal + 1, Math.floor(progress * n))

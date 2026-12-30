@@ -839,8 +839,8 @@ export class World {
     // Stop the page from scrolling only when a finger lands on something draggable.
     on('touchstart', e => {
       if (e.touches.length > 1) { e.preventDefault(); return }
-      const t = this.pick(e.touches[0].clientX, e.touches[0].clientY, true)
-      if (t && (t.kind === 'block' || t.kind === 'crate' || t.kind === 'ball')) e.preventDefault()
+      // `pointerdown` comes first and has already decided what the finger is on.
+      if (this.drag) e.preventDefault()
     }, { passive: false })
     on('pointerdown', e => {
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -1073,7 +1073,7 @@ export class World {
       add('duck', this.duck.pos.x, 0.5, this.duck.pos.z, 0.26, 0.5, 0.26, this.duck.yaw, 40)
       add('ball', b.x, b.y, b.z, 0.23, 0.23, 0.23, 0, 40)
       for (const k of this.crates) if (!k.held) add('crate', k.pos.x, k.pos.y, k.pos.z, 0.34, 0.34, 0.34, k.mesh.rotation.y)
-      for (const k of this.arm.blocks) add('block', BENCH.x + k.pos.x, k.pos.y, BENCH.z + k.pos.z, 0.085, 0.085, 0.085, k.yaw, 6)
+      for (const k of this.arm.blocks) add('block', BENCH.x + k.pos.x, k.pos.y, BENCH.z + k.pos.z, 0.075, 0.075, 0.075, k.yaw, 6)
     }
     // Joint frames only once the robots are large enough to carry them.
     detail.value = clamp((this.rig.fitDistance() * 0.62 - this.rig.dist) / (this.rig.fitDistance() * 0.3), 0, 1)

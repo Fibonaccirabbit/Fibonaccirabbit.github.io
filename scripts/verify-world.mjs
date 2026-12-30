@@ -145,7 +145,42 @@ const scenarios = {
     await s.page.waitForFunction(() => { const f = window.__world.arm.future; return f && f.progress === 0 && window.__world.arm.time - f.since > 1.2 }, null, { timeout: 15000, polling: 30 })
     await s.shot('19-desktop-vision-arm-ghost')
     await s.page.waitForFunction(() => window.__world.arm.tower === 4, null, { timeout: 60000 })
-    assert.ok(await s.world('Math.max(...w.arm.blocks.map(b => b.pos.y)) - Math.min(...w.arm.blocks.map(b => b.pos.y)) > 0.38'), 'four blocks high')
+    assert.ok(await s.world('Math.max(...w.arm.blocks.map(b => b.pos.y)) - Math.min(...w.arm.blocks.map(b => b.pos.y)) > 0.34'), 'four blocks high')
+    await s.done()
+  },
+  'the arm moves smoothly and stays out of the blocks': async () => {
+    const s = await open(DESKTOP, { path: '/?debug3d&tier=0' })
+    // Two minutes of stacking and clearing away, then blocks dropped at random, all faster than real time.
+    const r = await s.page.evaluate(() => {
+      const w = window.__world, arm = w.arm, half = 0.06, top = 1.36, out = { fastest: 0, inside: 0, tower: 0, error: 0 }
+      w.stop()
+      const joints = [...arm.model.joints.values()].filter(j => j.name !== 'gripper'), last = joints.map(j => j.q), V = arm.root.position.constructor, parts = []
+      arm.model.base.traverse(o => { if (o.isMesh) { const a = o.geometry.attributes.position, step = Math.max(1, Math.floor(a.count / 200)); parts.push([o, Array.from({ length: Math.floor(a.count / step) }, (_, i) => new V().fromBufferAttribute(a, i * step))]) } })
+      const run = (seconds, touch) => {
+        for (let f = 0; f < seconds * 60; f++) {
+          arm.update(1 / 60)
+          joints.forEach((j, i) => { out.fastest = Math.max(out.fastest, Math.abs(j.q - last[i]) * 60); last[i] = j.q })
+          out.tower = Math.max(out.tower, arm.tower); out.error = Math.max(out.error, arm.ik.error)
+          if (!touch || f % 6) continue
+          arm.root.updateMatrixWorld(true)
+          for (const [o, points] of parts) for (const q of points) {
+            const p = q.clone().applyMatrix4(o.matrixWorld).sub(arm.root.position)
+            for (const b of arm.blocks) if (!b.held) {
+              const x = p.x - b.pos.x, z = p.z - b.pos.z, c = Math.cos(b.yaw), k = Math.sin(b.yaw)
+              out.inside = Math.max(out.inside, Math.min(half - Math.abs(x * c - z * k), half - Math.abs(p.y - b.pos.y), half - Math.abs(x * k + z * c)))
+            }
+          }
+        }
+      }
+      arm.stack()
+      run(120, true)
+      for (let k = 0; k < 30; k++) { const b = arm.blocks[k % 4]; if (!b.held) { b.pos.set(Math.random() * 1.6 - 0.8, top + 0.3, Math.random() * 0.8 - 0.2); b.yaw = Math.random() * 6; arm.settle(b) } run(2 + Math.random() * 6, false) }
+      return out
+    })
+    assert.equal(r.tower, 4, 'the tower gets finished')
+    assert.ok(r.fastest < 6, `no joint snaps (${r.fastest.toFixed(1)} rad/s)`)
+    assert.ok(r.inside < 0.01, `the arm stays out of the blocks (${r.inside.toFixed(3)})`)
+    assert.ok(r.error < 0.001, 'the hand is where it was asked to be')
     await s.done()
   },
   'cart drives around a box': async () => {
@@ -207,7 +242,9 @@ const scenarios = {
     await s.page.locator('.rw-tools button').nth(2).tap()
     await wait(s.page, 1500)
     // A finger on a block moves the block, not the page.
-    await s.page.locator('[data-label=arm-bench]').tap()
+    // By coordinates, like a finger: the test tool may scroll the page to reach a moving label.
+    const label = await s.page.locator('[data-label=arm-bench]').boundingBox()
+    await s.page.touchscreen.tap(label.x + label.width / 2, label.y + label.height / 2)
     await s.page.waitForSelector('.rw-card[data-place=arm-bench]', { timeout: 20000 })
     await wait(s.page, 2000)
     await s.page.waitForFunction(() => !window.__world.arm.busy, null, { timeout: 45000 })

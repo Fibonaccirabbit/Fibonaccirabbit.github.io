@@ -151,6 +151,10 @@ export class Chain {
     this.home = this.js.map(j => j.q)
     return this
   }
+  /** Joint origins and axes in the base frame after `forward`. */
+  get points(): readonly THREE.Vector3[] { return this.p }
+  get axes(): readonly THREE.Vector3[] { return this.z }
+  angles(q: number[]) { this.js.forEach((j, i) => { j.q = q[i] }) }
   /** Tool point and last-link rotation in the base frame. */
   forward() {
     this.pos.set(0, 0, 0)

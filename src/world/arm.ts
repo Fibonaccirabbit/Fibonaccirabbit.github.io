@@ -1,21 +1,25 @@
 // Workbench: visitors move blocks, an SO-101 arm picks them up with inverse kinematics on its real
 // joints and puts them home.
 import * as THREE from 'three'
-import { angleDiff, box, C, clamp, cyl, Kit, lerp, puck, smooth, type P2 } from './kit'
-import { Chain, type RobotModel } from './robots/model'
+import { angleDiff, box, C, clamp, cyl, damp, Kit, lerp, puck, smooth, type P2 } from './kit'
+import type { RobotModel } from './robots/model'
+import { SO101 } from './robots/so101'
 
 export const BENCH = { x: 7.7, z: 6.4, w: 2.9, d: 1.9, top: 1.36 }
 /** Enlarged about 1.6x against the other robots: at true size its blocks would be too small to drag. */
 const K = 3
-const BASE_Z = -0.62, PAN_Z = BASE_Z + 0.0388 * K, S = 0.135, NEAR = 0.15 * K, FAR = 0.252 * K, HOVER = 0.078 * K
+/** Height of the arm's foot over the table: on its post it can stack four blocks with the gripper upright. */
+const POST = 0.22
+const BASE_Z = -0.62, PAN_Z = BASE_Z + 0.0388 * K, S = 0.12, NEAR = 0.15 * K, FAR = 0.252 * K
 const COLORS = ['#b8432f', '#c99a2c', '#3f7f6d', '#3b659c']
-const JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']
-type Script = Generator<undefined, void, number>
+/** A carried block keeps `GAP` above blocks closer than `REACH`; the hand never travels lower than `LOW`. */
+const GAP = 0.03, REACH = 0.27, LOW = 0.2
+type Script<T = void> = Generator<undefined, T, number>
 interface Tip { a: number; r: number; y: number }
+interface Leg { at: (u: number) => { tip: Tip; roll: number }; len: number; speed: number; carry: boolean }
 export interface ArmState { tip: Tip; roll: number; grip: number; carry: boolean }
 /** Where the arm stacks blocks when nobody gives it work. */
-const TOWER: P2 = { x: 0, z: PAN_Z + 0.505 }
-const LEGS = 5
+const TOWER: P2 = { x: 0, z: PAN_Z + 0.47 }
 
 export interface Block { mesh: THREE.Group; home: P2; pos: THREE.Vector3; yaw: number; held: boolean; dragged: boolean; vy: number }
 
@@ -33,10 +37,14 @@ export class ArmBench {
   /** The next pick-and-place: arm states from start to release, and how far the real arm has got (0..1). */
   future: { samples: ArmState[]; progress: number; since: number } | null = null
   onTower: (() => void) | null = null
-  private ik: Chain
+  private ik: SO101
+  private legs = 1
+  private breath = 0
+  /** Where the next block is going. */
+  private target: P2 | null = null
   /** Tool tip in cylindrical coordinates about the pan axis: angle, radius, height above table. */
   private tip: Tip = { a: 0.2, r: 0.6, y: 0.3 }
-  /** World angle of the jaw opening direction. */
+  /** Direction in which the jaws open; turns continuously. */
   private roll = 0.2
   private grip = 1
   private script: Script
@@ -57,7 +65,7 @@ export class ArmBench {
     k.add(box(w - 0.2, 0.035, d - 0.2, 0.008), C.panel, { p: [0, 0.36, 0] })
     k.add(box(0.7, 0.4, 0.55, 0.02), C.dark, { p: [-0.7, 0.58, 0] }).add(box(0.5, 0.03, 0.01, 0.003), '#4fd0a8', { p: [-0.7, 0.7, 0.281] }, 'glow').add(box(0.6, 0.3, 0.5, 0.02), C.tote, { p: [0.6, 0.53, 0] })
     // Work mat, clamp plate, controller, camera mast looking down at the blocks.
-    k.add(box(w - 0.5, 0.008, 1.12, 0.003), C.mat, { p: [0, top + 0.004, 0.27] }).add(box(0.42, 0.03, 0.36, 0.006), C.alu, { p: [0, top + 0.015, BASE_Z + 0.02] }, 'metal')
+    k.add(box(w - 0.5, 0.008, 1.12, 0.003), C.mat, { p: [0, top + 0.004, 0.27] }).add(box(0.42, 0.03, 0.36, 0.006), C.alu, { p: [0, top + 0.015, BASE_Z + 0.02] }, 'metal').add(box(0.24, POST - 0.05, 0.22, 0.012), C.dark, { p: [0, top + POST / 2, BASE_Z + 0.02] }).add(box(0.36, 0.024, 0.3, 0.006), C.alu, { p: [0, top + POST - 0.012, BASE_Z + 0.02] }, 'metal')
     k.add(box(0.34, 0.09, 0.22, 0.01), C.dark, { p: [-1.05, top + 0.045, -0.72] }).add(box(0.02, 0.012, 0.012, 0.003), '#4fd0a8', { p: [-1.14, top + 0.06, -0.607] }, 'glow')
     k.add(box(0.05, 1.05, 0.05, 0.006), C.alu, { p: [1.25, top + 0.52, -0.78] }, 'metal').add(box(0.05, 0.05, 0.62, 0.006), C.alu, { p: [1.25, top + 1.02, -0.49] }, 'metal')
       .add(box(0.22, 0.06, 0.06, 0.02), C.dark, { p: [1.18, top + 0.97, -0.2], r: [0.5, 0, 0.5] }).add(cyl(0.02, 0.02, 0.02, 12), '#1d3d5c', { p: [1.14, top + 0.945, -0.17], r: [0.5, 0, 0.5] }, 'gloss')
@@ -71,16 +79,15 @@ export class ArmBench {
     this.root.add(k.build())
 
     model.root.scale.setScalar(K)
-    model.root.position.set(0, top + 0.03, BASE_Z)
+    model.root.position.set(0, top + POST, BASE_Z)
     this.root.add(model.root)
-    const q = [0, 0.2, 0.3, 0.9, 0]
-    JOINTS.forEach((j, i) => model.set(j, q[i]))
     this.ik = ArmBench.solver(model)
     this.joints = [...model.joints.values()].map(j => j.node)
     this.script = this.run()
   }
 
-  static solver(model: RobotModel) { return new Chain(model, JOINTS, 0.06, new THREE.Vector3(0.012, 0, -0.0931)) }
+  /** The tool is the centre of a held block: half a block and a hair away from the fixed jaw. */
+  static solver(model: RobotModel) { return new SO101(model, new THREE.Vector3(-0.0078 + (S / 2 + 0.002) / K, 0, -0.0931)) }
 
   // ── Block placement by the visitor ──
   /** Keep a block on the table, reachable and not overlapping another one. */
@@ -93,12 +100,17 @@ export class ArmBench {
       b.pos.z = PAN_Z + dz * k
     }
     fix()
-    for (let i = 0; i < 24; i++) {
-      const hit = this.blocks.find(o => o !== b && !o.held && Math.hypot(o.pos.x - b.pos.x, o.pos.z - b.pos.z) < S * 1.75)
+    const taken = this.blocks.filter(o => o !== b && !o.held).map(o => ({ x: o.pos.x, z: o.pos.z, r: o.pos.y > BENCH.top + S ? 0.3 : S * 1.95 }))
+    // Also stay out from under the hand and off the spot it is about to use.
+    const { a, r, y } = this.tip
+    if (y < 0.5) taken.push({ x: Math.sin(a) * r, z: PAN_Z + Math.cos(a) * r, r: 0.27 })
+    if (this.target) taken.push({ ...this.target, r: 0.3 })
+    for (let i = 0; i < 40; i++) {
+      const hit = taken.find(o => Math.hypot(o.x - b.pos.x, o.z - b.pos.z) < o.r)
       if (!hit) break
-      const a = Math.atan2(b.pos.z - hit.pos.z, b.pos.x - hit.pos.x) + (i > 6 ? 0.9 : 0)
-      b.pos.x = hit.pos.x + Math.cos(a) * S * 1.8
-      b.pos.z = hit.pos.z + Math.sin(a) * S * 1.8
+      const a = Math.atan2(b.pos.z - hit.z, b.pos.x - hit.x) + (i > 6 ? 0.9 : 0)
+      b.pos.x = hit.x + Math.cos(a) * (hit.r + 0.006)
+      b.pos.z = hit.z + Math.sin(a) * (hit.r + 0.006)
       fix()
     }
   }
@@ -116,63 +128,102 @@ export class ArmBench {
   stack() { this.building = true; this.idle = 0 }
 
   // ── Motion scripts ──
-  private *move(to: { x: number; z: number; y: number }, roll: number, speed = 0.55, follow?: () => { x: number; z: number }): Script {
-    const from = { ...this.tip }, roll0 = this.roll
-    const goal = () => { const p = follow ? follow() : to, dx = p.x, dz = p.z - PAN_Z; return { a: Math.atan2(dx, dz), r: Math.hypot(dx, dz), y: to.y } }
-    let g = goal()
-    const len = Math.hypot((g.a - from.a) * g.r, g.r - from.r, g.y - from.y), T = Math.max(0.24, len / speed + 0.18)
-    for (let t = 0; t < T;) {
-      t += yield undefined
-      g = goal()
-      const k = t / T
-      if (this.future) this.future.progress = Math.max(this.future.progress, (this.leg + Math.min(k, 1)) / LEGS)
-      const e = clamp(k * k * k * (10 - 15 * k + 6 * k * k), 0, 1)
-      Object.assign(this.tip, this.mix(from, g, k >= 1 ? 1 : e))
-      this.roll = roll0 + angleDiff(roll0 * 4, roll * 4) / 4 * smooth(k)
-    }
-  }
-  private mix(a: Tip, b: Tip, k: number): Tip { return { a: lerp(a.a, b.a, k), r: lerp(a.r, b.r, k), y: lerp(a.y, b.y, k) } }
   toWorld(p: Tip) { return new THREE.Vector3(BENCH.x + Math.sin(p.a) * p.r, BENCH.top + p.y, BENCH.z + PAN_Z + Math.cos(p.a) * p.r) }
-  private *gripTo(v: number): Script { while (Math.abs(this.grip - v) > 0.02) { const dt = yield undefined; this.grip += clamp(v - this.grip, -2.6 * dt, 2.6 * dt) } }
+  private polar(x: number, z: number, y: number): Tip { return { a: Math.atan2(x, z - PAN_Z), r: Math.hypot(x, z - PAN_Z), y } }
+  /** Blocks look the same every quarter turn: use the opening closest to straight ahead of the arm. */
+  private facing(a: number, yaw: number) { return yaw + Math.round((a - yaw) / (Math.PI / 2)) * (Math.PI / 2) }
+  /** The same, but turned a quarter when the jaws would touch a neighbour. */
+  private grasp(p: P2, a: number, yaw: number, held: Block) {
+    const best = this.facing(a, yaw)
+    const touch = (jaw: number) => {
+      let worst = 0
+      for (const o of this.blocks) {
+        const dx = o.pos.x - p.x, dz = o.pos.z - p.z
+        if (o === held || Math.hypot(dx, dz) < S * 0.6) continue
+        // Neighbour in the hand's frame: along the opening the fixed jaw is on the near side, the moving one swings out on the far side.
+        const along = dx * Math.sin(jaw) + dz * Math.cos(jaw), tall = o.pos.y > BENCH.top + S, across = Math.abs(dx * Math.cos(jaw) - dz * Math.sin(jaw)), half = S * 0.62
+        // The fingers are slim; the servos above them are not.
+        worst = Math.max(worst, Math.min((tall ? 0.14 : 0.05) + half - across, along + (tall ? 0.17 : 0.12) + half, 0.2 + half - along))
+      }
+      return worst
+    }
+    let pick = best, cost = touch(best)
+    for (const q of [-1, 1]) { const jaw = best + q * Math.PI / 2, c = touch(jaw); if (Math.abs(jaw - a) < 2.4 && c < cost - 0.01) { pick = jaw; cost = c } }
+    return pick
+  }
+  /** Lowest height at which the hand, empty or with a block, clears everything near this spot. */
+  private clear(p: P2, held?: Block) {
+    let y = LOW
+    for (const o of this.blocks) if (o !== held && Math.hypot(o.pos.x - p.x, o.pos.z - p.z) < REACH) y = Math.max(y, o.pos.y - BENCH.top + S + (held ? GAP : 0.004))
+    return y
+  }
+  /** Up, across and down again; the way across rises early enough to pass over whatever is there. */
+  private hop(from: Tip, to: Tip, roll0: number, roll1: number, carry: boolean, speeds: [number, number, number], held?: Block): Leg[] {
+    const N = 40, need: number[] = [], len = Math.hypot((to.a - from.a) * Math.max(from.r, to.r), to.r - from.r)
+    for (let i = 0; i <= N; i++) { const a = lerp(from.a, to.a, i / N), r = lerp(from.r, to.r, i / N); need.push(this.clear({ x: Math.sin(a) * r, z: PAN_Z + Math.cos(a) * r }, held)) }
+    const env = need.map((_, i) => Math.max(...need.map((h, k) => h - 1.1 * len * Math.abs(i - k) / N)))
+    env[0] = Math.max(env[0], from.y)
+    for (let i = 1; i <= N; i++) env[i] = Math.max(env[i], env[0] - 1.1 * len * i / N)
+    const at = (u: number) => { const k = clamp(u, 0, 1) * N, i = Math.min(N - 1, Math.floor(k)); return lerp(env[i], env[i + 1], k - i) }
+    // Averaging rounds the corners off; the ends stay where they are.
+    const y = (u: number) => { const w = Math.min(0.08, u, 1 - u); let t = 0; for (let k = -3; k <= 3; k++) t += at(u + w * k / 3); return t / 7 }
+    const climb = Math.abs(env[N] - env[0]) + 2 * Math.max(0, Math.max(...env) - Math.max(env[0], env[N])), legs: Leg[] = []
+    if (env[0] - from.y > 0.004) legs.push({ at: u => ({ tip: { ...from, y: lerp(from.y, env[0], u) }, roll: roll0 }), len: env[0] - from.y, speed: speeds[0], carry })
+    if (len > 0.004 || Math.abs(roll1 - roll0) > 0.005) legs.push({ at: u => ({ tip: { a: lerp(from.a, to.a, u), r: lerp(from.r, to.r, u), y: y(u) }, roll: lerp(roll0, roll1, u) }), len: Math.hypot(len, climb) + Math.abs(roll1 - roll0) * 0.2, speed: speeds[1], carry })
+    if (Math.abs(env[N] - to.y) > 0.004) legs.push({ at: u => ({ tip: { ...to, y: lerp(env[N], to.y, u) }, roll: roll1 }), len: Math.abs(env[N] - to.y), speed: speeds[2], carry })
+    return legs
+  }
+  /** Runs the legs one after the other. Comes to a soft stop and returns false as soon as `ok` fails. */
+  private *follow(legs: Leg[], ok: () => boolean = () => true): Script<boolean> {
+    for (const leg of legs) {
+      const T = Math.max(0.3, leg.len / leg.speed * 1.25 + 0.15)
+      for (let t = 0; t < T;) {
+        const dt = yield undefined
+        if (!ok()) {
+          for (let k = 0; k < 0.3;) { const d = yield undefined, e = Math.max(0, 1 - k / 0.3); k += d; t = Math.min(T, t + d * e); this.take(leg, t / T) }
+          return false
+        }
+        t += dt
+        this.take(leg, Math.min(1, t / T))
+        if (this.future) this.future.progress = Math.max(this.future.progress, (this.leg + Math.min(1, t / T)) / this.legs)
+      }
+      this.leg++
+    }
+    return true
+  }
+  private take(leg: Leg, k: number) { const s = leg.at(k * k * k * (10 - 15 * k + 6 * k * k)); this.tip = { ...s.tip }; this.roll = s.roll }
+  private *go(x: number, z: number, y: number, speed: number): Script { const to = this.polar(x, z, y); yield* this.follow(this.hop(this.tip, to, this.roll, this.facing(to.a, 0), false, [speed, speed, speed])) }
+  private *gripTo(v: number): Script { while (Math.abs(this.grip - v) > 0.001) { const dt = yield undefined; this.grip += clamp(v - this.grip, -3 * dt, 3 * dt) } }
 
-  /** Pick a block and put it down at `to`, on top of `level` others. Heights are those of the block's centre over the table. */
+  /** Pick a block and put it down at `to`, on top of `level` others. */
   private *pickPlace(b: Block, to: P2, yaw: number, level = 0): Script {
-    const low = b.pos.y - BENCH.top - 0.01, high = low + HOVER - S / 2, drop = S / 2 + level * S + 0.008, travel = Math.max(high, drop + HOVER - S / 2)
+    const at = b.pos.clone(), pick = this.polar(at.x, at.z, at.y - BENCH.top - 0.01), put = this.polar(to.x, to.z, S / 2 + level * S + 0.004)
+    const r1 = this.grasp(at, pick.a, b.yaw, b), r2 = level ? this.facing(put.a, yaw) : this.grasp(to, put.a, yaw, b)
+    const reach = this.hop(this.tip, pick, this.roll, r1, false, [0.6, 0.75, 0.42]), carry = this.hop(pick, put, r1, r2, true, [0.5, 0.65, 0.36], b)
     this.leg = 0
-    yield* this.preview(b, to, yaw, low, travel, drop)
+    this.legs = reach.length + carry.length
+    this.target = to
     try {
+      yield* this.preview([...reach, ...carry])
       yield* this.gripTo(1)
-      yield* this.move({ x: b.pos.x, z: b.pos.z, y: high }, b.yaw, 0.75, () => b.pos)
-      if (!this.ready(b)) return
-      this.leg = 1
-      yield* this.move({ x: b.pos.x, z: b.pos.z, y: low }, b.yaw, 0.38)
-      if (!this.ready(b)) return
+      if (!(yield* this.follow(reach, () => this.ready(b) && b.pos.distanceTo(at) < 0.012))) return
       b.held = true
       yield* this.gripTo(0)
-      this.leg = 2
-      yield* this.move({ x: b.pos.x, z: b.pos.z, y: travel }, this.roll, 0.5)
-      this.leg = 3
-      yield* this.move({ ...to, y: travel }, yaw, 0.65)
-      this.leg = 4
-      yield* this.move({ ...to, y: drop }, yaw, 0.35)
+      yield* this.follow(carry)
       b.held = false
-      b.pos.set(to.x, BENCH.top + drop + 0.01, to.z)
-      b.yaw = yaw
-    } finally { this.future = null }
+      b.pos.set(to.x, BENCH.top + put.y + 0.01, to.z)
+      b.yaw = r2
+    } finally { this.future = this.target = null }
     yield* this.gripTo(1)
-    yield* this.move({ ...to, y: travel }, yaw, 0.6)
+    const up = { ...put, y: this.clear(to) }
+    yield* this.follow([{ at: u => ({ tip: { ...put, y: lerp(put.y, up.y, u) }, roll: r2 }), len: up.y - put.y, speed: 0.5, carry: false }])
   }
 
-  /** Work out every arm state of the coming pick-and-place on a copy, then give the viewer time to see it. */
-  private *preview(b: Block, to: P2, yaw: number, low: number, travel: number, drop: number): Script {
+  /** Show every arm state of the coming pick-and-place on a copy, and give the viewer time to see it. */
+  private *preview(legs: Leg[]): Script {
     if (!this.foresee) return
-    const polar = (x: number, z: number, y: number): Tip => ({ a: Math.atan2(x, z - PAN_Z), r: Math.hypot(x, z - PAN_Z), y })
-    const stops = [{ ...this.tip }, polar(b.pos.x, b.pos.z, low + HOVER - S / 2), polar(b.pos.x, b.pos.z, low), polar(b.pos.x, b.pos.z, travel), polar(to.x, to.z, travel), polar(to.x, to.z, drop)]
-    const samples: ArmState[] = []
-    for (let i = 0; i < LEGS; i++) for (let k = 0; k < 16; k++) {
-      const u = smooth(k / 16), from = i === 0 ? this.roll : b.yaw, goal = i === 0 ? b.yaw : i < 3 ? b.yaw : yaw
-      samples.push({ tip: this.mix(stops[i], stops[i + 1], u), roll: from + angleDiff(from * 4, goal * 4) / 4 * (i === 0 || i === 3 ? u : 1), grip: i < 2 ? 1 : 0, carry: i >= 2 })
-    }
+    const n = Math.floor(100 / legs.length), samples: ArmState[] = []
+    for (const l of legs) for (let k = 0; k < n; k++) samples.push({ ...l.at(smooth(k / n)), grip: l.carry ? 0 : 1, carry: l.carry })
     this.future = { samples, progress: 0, since: this.t }
     for (let t = 0; t < 1.5;) t += yield undefined
   }
@@ -189,13 +240,13 @@ export class ArmBench {
   private *run(): Script {
     for (;;) {
       if (this.building) {
-        // Stack what is lying around, nearest first.
-        const tip = this.tipLocal(), n = this.tower
-        const next = this.blocks.filter(b => !this.inTower(b) && this.ready(b)).sort((p, q) => p.pos.distanceTo(tip) - q.pos.distanceTo(tip))[0]
+        // Stack what is lying around, starting next to the tower while it is still low.
+        const n = this.tower, near = (b: Block) => Math.hypot(b.pos.x - TOWER.x, b.pos.z - TOWER.z)
+        const next = this.blocks.filter(b => !this.inTower(b) && this.ready(b)).sort((p, q) => near(p) - near(q))[0]
         if (next) { this.busy = true; yield* this.pickPlace(next, TOWER, 0, n); continue }
         if (n === this.blocks.length) {
           this.onTower?.()
-          yield* this.move({ x: 0.42, z: PAN_Z + 0.42, y: 0.5 }, 0, 0.6)
+          yield* this.go(0.36, PAN_Z + 0.36, 0.36, 0.6)
           for (let t = 0; t < 7 && this.tower === n && this.selfDemo;) t += yield undefined
         }
         this.building = false
@@ -216,45 +267,39 @@ export class ArmBench {
         yield* this.pickPlace(away[0], this.freeSpot(away[0]), 0)
         continue
       }
-      if (this.busy) { yield* this.move({ x: 0.12, z: PAN_Z + 0.55, y: 0.3 }, 0, 0.5); this.busy = false }
+      if (this.busy) { yield* this.go(0.12, PAN_Z + 0.55, 0.3, 0.5); this.busy = false }
       this.idle += yield undefined
       if (this.selfDemo && this.idle > 9 && this.blocks.every(b => this.ready(b))) this.stack()
     }
   }
-  private tipLocal() { return new THREE.Vector3(Math.sin(this.tip.a) * this.tip.r, BENCH.top, PAN_Z + Math.cos(this.tip.a) * this.tip.r) }
-
   update(dt: number) {
     this.t += dt
     this.script.next(dt)
-    const breathe = this.busy ? 0 : Math.sin(this.t * 0.9) * 0.02
-    this.pose(this.model, this.ik, { tip: { ...this.tip, y: this.tip.y + breathe }, roll: this.roll, grip: this.grip })
-    const jaw = this.jawAngle(this.tip.a)
+    this.breath = damp(this.breath, this.busy ? 0 : 1, 2.5, dt)
+    this.pose(this.model, this.ik, { tip: { ...this.tip, y: this.tip.y + Math.sin(this.t * 0.9) * 0.02 * this.breath }, roll: this.roll, grip: this.grip })
     for (const b of this.blocks) {
       const rest = this.floor(b)
       if (b.held) {
-        const p = this.tipLocal()
-        b.pos.set(p.x, BENCH.top + this.tip.y + 0.01, p.z)
-        b.yaw = jaw
+        // Carried exactly where the gripper really is, tilt included. Robot axes: x = three z, y = three x.
+        const p = this.ik.pos
+        b.pos.set(p.y * K, BENCH.top + POST + p.z * K, BASE_Z + p.x * K)
+        b.yaw = this.roll
+        this.ik.tilt(_q)
+        b.mesh.quaternion.set(_q.y, _q.z, _q.x, _q.w).multiply(_y.setFromAxisAngle(UP, b.yaw))
       } else if (!b.dragged && b.pos.y > rest + 1e-4) {
         b.vy -= 14 * dt
         b.pos.y = Math.max(rest, b.pos.y + b.vy * dt)
         if (b.pos.y === rest) b.vy = 0
       }
       b.mesh.position.set(b.pos.x, b.pos.y, b.pos.z)
-      b.mesh.rotation.y = b.yaw
+      if (!b.held) b.mesh.quaternion.setFromAxisAngle(UP, b.yaw)
     }
   }
-  /** Whole-arm IK for the real arm or a ghost: tip position plus "gripper points down", jaws opening along `roll`. */
-  pose(model: RobotModel, ik: Chain, { tip, roll, grip }: Omit<ArmState, 'carry'>) {
-    // The tip frame lies on the fixed jaw, half a block away from the block centre.
-    const { a, r, y } = tip, jaw = this.jawAngle(a, roll), off = S / 2 + 0.006
-    const px = Math.sin(a) * r - Math.sin(jaw) * off, pz = PAN_Z + Math.cos(a) * r - Math.cos(jaw) * off
-    // Robot axes: x = three z, y = three x, z = up.
-    const target = new THREE.Vector3((pz - BASE_Z) / K, px / K, (y - 0.03) / K), ox = Math.cos(jaw), oy = Math.sin(jaw)
-    ik.solve(target, new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(ox, oy, 0), new THREE.Vector3(-oy, ox, 0), new THREE.Vector3(0, 0, 1))), 5)
-    model.set('gripper', lerp(0.52, 1.15, grip))
+  /** Whole-arm IK for the real arm or a ghost: the block centre at `tip`, gripper down, jaws opening along `roll`. */
+  pose(model: RobotModel, ik: SO101, { tip, roll, grip }: Omit<ArmState, 'carry'>) {
+    ik.solve(_t.set((PAN_Z - BASE_Z + Math.cos(tip.a) * tip.r) / K, Math.sin(tip.a) * tip.r / K, (tip.y + 0.01 - POST) / K), roll)
+    model.set('gripper', lerp(0.4, 0.85, grip))
   }
-  /** Blocks look the same every quarter turn: use the opening closest to straight ahead of the arm. */
-  jawAngle(a: number, roll = this.roll) { return roll + Math.round((a - roll) / (Math.PI / 2)) * (Math.PI / 2) }
   static readonly block = S
 }
+const UP = new THREE.Vector3(0, 1, 0), _t = new THREE.Vector3(), _q = new THREE.Quaternion(), _y = new THREE.Quaternion()
