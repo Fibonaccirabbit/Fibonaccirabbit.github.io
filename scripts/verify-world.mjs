@@ -148,6 +148,62 @@ const scenarios = {
     assert.ok(await s.world('Math.max(...w.arm.blocks.map(b => b.pos.y)) - Math.min(...w.arm.blocks.map(b => b.pos.y)) > 0.34'), 'four blocks high')
     await s.done()
   },
+  'the robots move smoothly and keep out of each other': async () => {
+    // A minute and a half of the lab's own life in each of two runs, with boxes, tricks and visits thrown in.
+    const run = async seed => {
+      const s = await open(DESKTOP, { path: '/?debug3d&tier=0' })
+      const r = await s.page.evaluate(seed => {
+        const w = window.__world, legs = /hip|thigh|calf|knee|ankle/, V = w.ball.pos.constructor, out = { legFrames: 0, snaps: 0, worst: 0, samples: 0, overlaps: 0, deepest: 0, jump: 0, off: 0 }
+        let n = seed * 7919
+        Math.random = () => (n = n * 16807 % 2147483647) / 2147483647
+        w.stop(); w.renderer.render = () => {}; w.updateAnchors = () => {}
+        const ids = w.stations.map(x => x.id)
+        const bots = ['guide', 'dog', 'duck', 'cart'].map(k => {
+          const m = w[k].model, js = [...m.joints.values()].filter(j => legs.test(j.name)), parts = []
+          m.base.traverse(o => {
+            if (!o.isMesh) return
+            for (let q = o; q; q = q.parent) if (!q.visible) return
+            const a = o.geometry.attributes.position, step = Math.max(1, Math.floor(a.count / 40))
+            o.geometry.computeBoundingBox()
+            parts.push({ o, box: o.geometry.boundingBox, points: Array.from({ length: Math.floor(a.count / step) }, (_, i) => new V().fromBufferAttribute(a, i * step)) })
+          })
+          return { o: w[k], js, q: js.map(j => j.q), v: js.map(() => 0), parts, at: { ...w[k].pos } }
+        })
+        for (let f = 0; f < 90 * 60; f++) {
+          if (f % 540 === 539) [() => w.visit(ids[Math.floor(Math.random() * ids.length)]), () => w.trick(), () => w.blockCart(), () => w.leave()][Math.floor(f / 540) % 4]()
+          w.frame(1 / 60)
+          for (const b of bots) {
+            out.jump = Math.max(out.jump, Math.hypot(b.o.pos.x - b.at.x, b.o.pos.z - b.at.z) * 60); b.at = { ...b.o.pos }
+            let snap = 0
+            b.js.forEach((j, i) => { const v = (j.q - b.q[i]) * 60; if (f > 5) snap = Math.max(snap, Math.abs(v - b.v[i])); b.v[i] = v; b.q[i] = j.q })
+            if (b.js.length) out.legFrames++
+            if (snap > 14) out.snaps++
+            out.worst = Math.max(out.worst, snap)
+            for (const l of b.o.legs ?? []) out.off = Math.max(out.off, l.error)
+          }
+          if (f % 12) continue
+          w.scene.updateMatrixWorld(true)
+          out.samples++
+          let deep = 0
+          for (const a of bots) for (const b of bots) if (a !== b && Math.hypot(a.o.pos.x - b.o.pos.x, a.o.pos.z - b.o.pos.z) < 1.9) for (const p of a.parts) for (const q of p.points) {
+            const at = q.clone().applyMatrix4(p.o.matrixWorld)
+            for (const { o, box } of b.parts) { const l = o.worldToLocal(at.clone()); deep = Math.max(deep, Math.min(l.x - box.min.x, box.max.x - l.x, l.y - box.min.y, box.max.y - l.y, l.z - box.min.z, box.max.z - l.z) * o.getWorldScale(new V()).x) }
+          }
+          if (deep > 0.05) out.overlaps++
+          out.deepest = Math.max(out.deepest, deep)
+        }
+        return out
+      }, seed)
+      await s.done()
+      return r
+    }
+    for (const r of await Promise.all([run(3), run(8)])) {
+      console.log('   ', JSON.stringify(r, (_, x) => typeof x === 'number' ? +x.toFixed(3) : x))
+      assert.ok(r.snaps / r.legFrames < 0.002, `legs do not snap (${r.snaps} of ${r.legFrames} frames)`)
+      assert.ok(r.overlaps / r.samples < 0.03, `robots keep out of each other (${r.overlaps} of ${r.samples})`)
+      assert.ok(r.jump < 5, `nobody teleports (${r.jump.toFixed(1)})`)
+    }
+  },
   'the arm moves smoothly and stays out of the blocks': async () => {
     const s = await open(DESKTOP, { path: '/?debug3d&tier=0' })
     // Two minutes of stacking and clearing away, then blocks dropped at random, all faster than real time.

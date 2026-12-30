@@ -6,13 +6,13 @@ import { Gait } from '../gait'
 import { Chain, M, RobotModel, TO_THREE } from './model'
 import { groundM, Walker } from './walker'
 
-const HIP_Y = 0.105, MID = -0.003, SOLE = 0.049, STAND = 0.766, HIP_DROP = 0.052, LEG_MAX = 0.672
+const HIP_Y = 0.105, MID = -0.003, SOLE = 0.049, STAND = 0.766, HIP_DROP = 0.052, LEG_MAX = 0.66
 const LEG = ['hip_pitch', 'hip_roll', 'hip_yaw', 'knee', 'ankle_pitch', 'ankle_roll']
 /** Left-arm joint angles; the right arm is their mirror image. */
 interface ArmPose { sp: number; sr: number; sy: number; el: number; wr: number; wp: number }
 const REST: ArmPose = { sp: 0.12, sr: 0.12, sy: 0, el: -1.12, wr: 0, wp: 0 }
 export type Gesture = 'none' | 'wave' | 'present' | 'carry' | 'inspect' | 'calibrate' | 'dance' | 'cheer'
-/** Seconds of a kick, and when the foot meets the ball. */
+/** Seconds of a kick, and when the foot is fastest. */
 export const KICK = { time: 1.15, hit: 0.56 }
 /** 0 at `a`, 1 at `top`, 0 again at `b`. */
 const bump = (t: number, a: number, top: number, b: number) => (t < top ? smooth((t - a) / (top - a)) : smooth((b - t) / (b - top)))
@@ -25,7 +25,7 @@ export class RP1 extends Walker {
   /** 0 standing .. 1 deep crouch. */
   crouch = 0
   headTop = new THREE.Vector3()
-  gait = new Gait({ offsets: [{ x: HIP_Y + MID, z: 0 }, { x: -HIP_Y + MID, z: 0 }], phases: [0, 0.5], swing: 0.4, lift: 0.055, tolerance: 0.03, heightAt: groundM })
+  gait = new Gait({ offsets: [{ x: HIP_Y + MID, z: 0 }, { x: -HIP_Y + MID, z: 0 }], phases: [0, 0.5], swing: 0.4, lift: 0.055, tolerance: 0.03, heightAt: groundM, toe: 0.14, heel: 0.06 })
   /** Waist yaw relative to the pelvis; RP1 has no neck joint, so this is where it looks. */
   waist = 0
   private legs: Chain[]
@@ -33,6 +33,8 @@ export class RP1 extends Walker {
   private down = 0
   private t = 0
   private kickT = -1
+  /** Tip of the right foot during a kick, world units. */
+  toe: P2 = { x: 0, z: 0 }
   private arms: ArmPose[] = [{ ...REST }, { ...REST }]
 
   constructor(readonly model: RobotModel) {
@@ -77,9 +79,10 @@ export class RP1 extends Walker {
     const sway = -Math.sin(ph + 0.5) * 0.026 * w + lean * 0.075 + beat * 0.035, back = this.down * 0.07
     let y = lerp((g.feet[0].pos.y + g.feet[1].pos.y) / 2, groundM(x, z), 0.4) + STAND - 0.036 * w - this.down * 0.2 - Math.cos(ph * 2 + 0.4) * 0.007 * amp
     g.feet.forEach((f, i) => {
-      if (f.swinging) return
-      const side = (i ? -HIP_Y : HIP_Y) + sway, dx = x + rx * side - f.pos.x, dz = z + rz * side - f.pos.z
-      y = Math.min(y, f.pos.y + SOLE + HIP_DROP + Math.sqrt(Math.max(0.05, LEG_MAX ** 2 - dx * dx - dz * dz)))
+      // A foot about to land counts more and more, so the body is already low enough when it does.
+      const near = f.swinging ? smooth((f.s - 0.35) / 0.55) : 1, at = f.swinging ? f.to : f.pos
+      const side = (i ? -HIP_Y : HIP_Y) + sway, dx = x + rx * side - at.x, dz = z + rz * side - at.z
+      y = Math.min(y, lerp(y, at.y + SOLE + HIP_DROP + Math.sqrt(Math.max(0.05, LEG_MAX ** 2 - dx * dx - dz * dz)), near))
     })
     this.y = damp(this.y, y, 14, dt)
     m.root.position.set((x + rx * sway - fx * back) * M, this.y * M, (z + rz * sway - fz * back) * M)
@@ -96,6 +99,7 @@ export class RP1 extends Walker {
       if (i === 1 && k >= 0) {
         // Back swing, strike through the ball, and home.
         ahead = -0.13 * bump(k, 0.12, 0.4, KICK.hit) + 0.27 * bump(k, 0.42, KICK.hit + 0.08, KICK.time)
+        this.toe = { x: (f.pos.x + fx * (ahead + 0.15)) * M, z: (f.pos.z + fz * (ahead + 0.15)) * M }
         up = 0.07 * smooth(k / 0.3) * smooth((KICK.time - k) / 0.3)
         pitch += 0.3 * bump(k, 0.12, 0.4, KICK.hit) - 0.25 * bump(k, 0.42, KICK.hit + 0.08, KICK.time)
       }

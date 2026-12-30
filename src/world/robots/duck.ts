@@ -15,7 +15,7 @@ export class Duck extends Walker {
   headTop = new THREE.Vector3()
   /** Seconds left of the greeting shown after a click. */
   excited = 0
-  gait = new Gait({ offsets: [{ x: HALF, z: MID_Z }, { x: -HALF, z: MID_Z }], phases: [0, 0.5], swing: 0.44, lift: 0.014, tolerance: 0.02, heightAt: groundM })
+  gait = new Gait({ offsets: [{ x: HALF, z: MID_Z }, { x: -HALF, z: MID_Z }], phases: [0, 0.5], swing: 0.44, lift: 0.014, tolerance: 0.02, heightAt: groundM, toe: 0.05, heel: 0.05 })
   private legs: Chain[]
   private flat: THREE.Quaternion[]
   private head = { yaw: 0, pitch: 0, roll: 0 }

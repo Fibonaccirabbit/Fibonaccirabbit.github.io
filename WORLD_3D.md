@@ -28,6 +28,8 @@
 
 机器人的活动和论文无关，写在 `src/world/engine.ts` 的 `autonomous`：射门、跳舞、上下平台、看机械臂叠塔，轮流来。球的物理在 `ball.ts`。
 
+机器狗的腿同样用公式直接算（`robots/go2.ts` 的 `Leg`）。所有机器人的速度和落脚点都连续变化；互相让路由 `engine.ts` 的 `stepAside` 给出一个速度，再交给步态去走，不要直接改 `pos`，否则脚会打滑或突跳。改了动作后跑 `test:world` 里的 “robots move smoothly”。
+
 机械臂的关节角由几何公式直接算出（`robots/so101.ts`），同一个目标只有一组角度，不会来回跳；角度始终在真机限位内，够不着时夹爪平滑倾斜。路线由 `arm.ts` 的 `hop` 规划，会抬高越过方块和塔。改了方块大小或底座高度后，跑一次 `test:world` 里的 “the arm moves smoothly” 确认没有跳动和穿模。
 
 ## 机器人视角

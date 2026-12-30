@@ -2,7 +2,7 @@
 // place ids and listens to events.
 import * as THREE from 'three'
 import { angleDiff, clamp, damp, dist2, dropTwins, flatTwin, lerp, Kit, materials, SIGNAL, visionUniforms, type P2 } from './kit'
-import { BOARD, heightAt, NavGrid, PathCursor, pathLength, type PlanOptions, type Solid } from './nav'
+import { BOARD, heightAt, NavGrid, PathCursor, pathLength, type PlanOptions, type Solid, solidDistance } from './nav'
 import { ArmBench, BENCH, type Block } from './arm'
 import { Ball, BALL_R, GOAL, inGoal, speedFor } from './ball'
 import { Inset, Post } from './post'
@@ -34,7 +34,7 @@ export type WorldEvent =
 type Script = Generator<undefined, void, number>
 type Target = { kind: 'place'; id: string } | { kind: 'arm' } | { kind: 'guide' } | { kind: 'dog' } | { kind: 'duck' } | { kind: 'cart' } | { kind: 'ground'; p: P2 } | { kind: 'block'; b: Block } | { kind: 'crate'; c: Crate } | { kind: 'ball' }
 type Drag = Extract<Target, { kind: 'block' | 'crate' | 'ball' }>
-interface Crate { mesh: THREE.Group; pos: THREE.Vector3; home: P2; held: boolean; dragged: boolean; since: number; vy: number }
+interface Crate { mesh: THREE.Group; pos: THREE.Vector3; home: P2; held: boolean; dragged: boolean; since: number; vy: number; slip: THREE.Vector3 }
 
 /** Destination id of the workbench; the page treats it like any other place. */
 export const ARM_PLACE = 'arm-bench'
@@ -202,7 +202,7 @@ export class World {
     for (const home of CRATE_HOMES) {
       const mesh = tote(new Kit(), 0, 0, 0, CRATE + 0.06, CRATE, CRATE).build()
       root.add(mesh)
-      this.crates.push({ mesh, home, pos: new THREE.Vector3(home.x, CRATE / 2, home.z), held: false, dragged: false, since: 0, vy: 0 })
+      this.crates.push({ mesh, home, pos: new THREE.Vector3(home.x, CRATE / 2, home.z), held: false, dragged: false, since: 0, vy: 0, slip: new THREE.Vector3() })
     }
 
     this.ball = new Ball(this.solids)
@@ -402,6 +402,7 @@ export class World {
     this.guide.follow(null)
     this.guide.turnTo = null
     this.party = 0
+    this.lane = []
     this.guideGhost.cancel()
     if (this.carried) { const c = this.carried; c.held = false; this.carried = null; this.dropCrate(c, { x: c.pos.x, z: c.pos.z }, c.pos.y) }
     this.script = s
@@ -409,7 +410,7 @@ export class World {
   private legOptions(ignore?: Crate): PlanOptions {
     const extra: Circle[] = this.crates.filter(c => c !== ignore && !c.held && !c.dragged).map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R }))
     if (this.cart.speed < 0.15) extra.push({ ...this.cart.pos, r: 0.62 })
-    if (!this.duck.moving) extra.push({ ...this.duck.pos, r: 0.2 })
+    if (!this.duck.moving || this.duck.hold) extra.push({ ...this.duck.pos, r: 0.28 })
     if (this.ball.speed < 0.2 && !this.ball.dragged) extra.push({ x: this.ball.pos.x, z: this.ball.pos.z, r: 0.14 })
     return { radius: 0.42, kind: 'legs', extra }
   }
@@ -420,7 +421,9 @@ export class World {
   private *walk(to: P2, speed: number, ignore?: Crate): Generator<undefined, boolean, number> {
     const g = this.guide
     for (let tries = 0; tries < 6; tries++) {
-      const path = this.nav.plan(g.pos, to, this.legOptions(ignore))
+      const o = this.legOptions(ignore), still = Math.hypot(this.dog.vel.x, this.dog.vel.z) < 0.2, dog = still ? this.outline('dog', 0).map(c => ({ ...c, r: 0.28 })) : []
+      // Round the dog if there is room, otherwise it has to get up.
+      const path = this.nav.plan(g.pos, to, { ...o, radius: 0.52, extra: [...(o.extra ?? []), ...dog] }) ?? this.nav.plan(g.pos, to, { ...o, radius: 0.52 }) ?? this.nav.plan(g.pos, to, o)
       if (!path) { this.say('guide', 'blocked'); yield* this.wait(1.5); return false }
       if (dist2(g.pos, path[path.length - 1]) < 0.15) return true
       g.maxSpeed = speed
@@ -462,7 +465,7 @@ export class World {
   }
 
   private door(place: string): { stand: P2; look: P2; top: number } {
-    if (place === ARM_PLACE) return { stand: { x: BENCH.x - BENCH.w / 2 - 0.62, z: BENCH.z + 0.1 }, look: { x: BENCH.x, z: BENCH.z }, top: BENCH.top }
+    if (place === ARM_PLACE) return { stand: { x: BENCH.x - BENCH.w / 2 - 0.85, z: BENCH.z + 0.1 }, look: { x: BENCH.x, z: BENCH.z }, top: BENCH.top }
     const b = this.stations.find(x => x.id === place)
     return b ? { stand: b.plot.door, look: b.plot, top: b.top } : { stand: CENTER, look: CENTER, top: 1 }
   }
@@ -543,7 +546,7 @@ export class World {
           break
         default:
           // Ask the arm for a tower and watch it.
-          if (!(yield* this.walk({ x: BENCH.x - BENCH.w / 2 - 0.6, z: BENCH.z + 0.2 }, 1.3))) break
+          if (!(yield* this.walk({ x: BENCH.x - BENCH.w / 2 - 0.85, z: BENCH.z + 0.2 }, 1.3))) break
           yield* this.face(this.yawTo(BENCH))
           g.gesture = 'inspect'; g.look = new THREE.Vector3(BENCH.x, 1.3, BENCH.z)
           if (this.arm.tower < 4) this.arm.stack()
@@ -567,24 +570,34 @@ export class World {
     g.look = null
     return false
   }
+  /** Floor in front of a shot that is about to be taken; the others leave it. */
+  private lane: Circle[] = []
   /** Walk up behind the ball, line up, and kick it so that it would stop at `to`. */
-  private *shoot(to: P2): Script {
+  private *shoot(to: P2): Script { try { yield* this.lineUp(to) } finally { this.lane = [] } }
+  private *lineUp(to: P2): Script {
     const g = this.guide, b = this.ball
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 5; tries++) {
       const yaw = Math.atan2(to.x - b.pos.x, to.z - b.pos.z), f = { x: Math.sin(yaw), z: Math.cos(yaw) }, was = { x: b.pos.x, z: b.pos.z }
       const stand = { x: was.x - f.x * 0.68 + f.z * 0.2, z: was.z - f.z * 0.68 - f.x * 0.2 }
+      this.lane = [0.5, 1.1, 1.7, 2.3, 2.9].map(k => ({ x: was.x + f.x * k, z: was.z + f.z * k, r: 0.4 }))
       if (!(yield* this.walk(stand, 1.4))) return
       yield* this.face(yaw)
       if (b.dragged) return
       // Somebody moved it meanwhile: line up again.
-      if (dist2(b.pos, was) > 0.25 || dist2(g.pos, stand) > 0.3) continue
+      if (dist2(b.pos, was) > 0.15 || dist2(g.pos, stand) > 0.15) continue
       g.look = null
       b.aim(yaw, speedFor(dist2(b.pos, to) + 0.3))
       yield* this.wait(this.vision ? 0.9 : 0.35)
+      const clear = () => this.lane.every(c => dist2(c, this.dog.pos) > 0.85 && dist2(c, this.duck.pos) > 0.6)
+      for (let t = 0; t < 2.5 && !clear();) t += yield undefined
+      if (!clear() && tries < 4) continue
       g.kick()
-      yield* this.wait(KICK.hit)
+      // The ball leaves when the foot reaches it.
+      let struck = 0
+      while (struck < KICK.hit && !(struck > 0.4 && dist2(g.toe, b.pos) < BALL_R + 0.03)) struck += yield undefined
       if (dist2(b.pos, was) < 0.35 && !b.dragged) b.hit(yaw, speedFor(dist2(b.pos, to) + 0.3), 0.6)
-      yield* this.wait(KICK.time - KICK.hit + 0.2)
+      this.lane = []
+      yield* this.wait(KICK.time - struck + 0.2)
       const n = this.goals
       g.look = b.pos
       for (let t = 0; t < 4 && b.speed > 0.3 && this.goals === n;) t += yield undefined
@@ -599,7 +612,8 @@ export class World {
   private chase: { state: 'run' | 'push'; t: number; dir: number } | null = null
   private updateBall(dt: number) {
     const b = this.ball, body = (o: { pos: P2; vel: P2 }, r: number) => ({ ...o.pos, y: heightAt(o.pos.x, o.pos.z) + 0.2, r, vx: o.vel.x, vz: o.vel.z }), c = this.cart
-    b.update(dt, [body(this.guide, 0.2), body(this.dog, 0.32), body(this.duck, 0.18), { ...c.pos, y: 0.2, r: 0.36, vx: Math.sin(c.yaw) * c.speed, vz: Math.cos(c.yaw) * c.speed }])
+    const d = this.dog, half = (k: number) => { const q = body(d, 0.26); return { ...q, x: q.x + Math.sin(d.yaw) * 0.36 * k, z: q.z + Math.cos(d.yaw) * 0.36 * k } }
+    b.update(dt, [body(this.guide, 0.27), half(1), half(-1), body(this.duck, 0.22), { ...c.pos, y: 0.2, r: 0.42, vx: Math.sin(c.yaw) * c.speed, vz: Math.cos(c.yaw) * c.speed }])
     const now = inGoal(b.pos)
     if (now && !this.inside && !b.dragged) { this.goals++; this.emit({ type: 'goal', count: this.goals }) }
     this.inside = now
@@ -609,8 +623,9 @@ export class World {
   /** The quadruped fetches a ball that left the mat: gets behind it and noses it home. */
   private fetchBall(dt: number): boolean {
     const d = this.dog, b = this.ball, far = dist2(b.pos, CENTER)
-    if (this.current !== null || this.party > 0 || b.dragged || d.trick || (!this.chase && far < 2.6)) { this.chase = null; return false }
-    if (far < 1.6 && b.speed < 1) { this.chase = null; d.follow(null); return false }
+    if (this.current !== null || this.party > 0 || b.dragged || d.trick || (!this.chase && far < (this.lane.length ? 3 : 2.6))) { this.chase = null; return false }
+    // Close enough, or the guide has taken over.
+    if ((far < 1.6 || (this.lane.length && far < 3)) && b.speed < 1) { this.chase = null; d.follow(null); return false }
     const c = this.chase ??= { state: 'run', t: 0, dir: 0 }
     c.t -= dt
     d.sit = false
@@ -621,7 +636,7 @@ export class World {
         // Deep in the goal the only way out is through its mouth.
         c.dir = inGoal(at) ? Math.PI / 2 : home
         const spot = { x: at.x - Math.sin(c.dir) * 0.95, z: at.z - Math.cos(c.dir) * 0.95 }, o = { ...this.legOptions(), radius: 0.36 }
-        const p = this.nav.plan(d.pos, this.nav.free(spot, o) ? spot : at, { ...o, extra: [...(o.extra ?? []), { x: at.x, z: at.z, r: this.nav.free(spot, o) ? 0.25 : 0 }] })
+        const p = this.nav.plan(d.pos, this.nav.free(spot, o) ? spot : at, { ...o, extra: [...(o.extra ?? []), ...this.outline('duck', 0), ...this.outline('guide', 0), { x: at.x, z: at.z, r: this.nav.free(spot, o) ? 0.25 : 0 }] })
         d.follow(p)
         if (p && this.vision && this.layers.futures && !this.dogGhost.active && pathLength(p) > 2.5) this.dogGhost.start(p)
       }
@@ -661,6 +676,7 @@ export class World {
     if (!valid()) { g.crouch = 0; g.gesture = 'none'; return }
     c.held = true
     this.carried = c
+    c.slip.copy(c.pos).sub(g.carryPoint(new THREE.Vector3()))
     yield* this.wait(0.25)
     g.crouch = 0
     g.look = null
@@ -684,11 +700,12 @@ export class World {
     this.dogTimer -= dt
     const gap = dist2(d.pos, g.pos), busy = this.fetchBall(dt)
     if (this.party > 0 && !d.trick && gap < 3.4) this.trick()
-    if (!busy && !d.trick && this.dogTimer <= 0) {
+    if (!busy && !d.trick && this.dogTimer <= 0 && !this.lane.length) {
       this.dogTimer = 0.45
       if (d.needsPath(g.pos) || (g.moving && gap > 1.3)) {
         const s = Math.sin(g.yaw), c = Math.cos(g.yaw), to = { x: g.pos.x - s * 1.05 + c * 0.45, z: g.pos.z - c * 1.05 - s * 0.45 }
-        const p = this.nav.plan(d.pos, to, { ...this.legOptions(), radius: 0.42 })
+        const o = this.legOptions(), extra = [...(o.extra ?? []), ...this.outline('duck', 0), ...this.outline('guide', 0)]
+        const p = this.nav.plan(d.pos, to, { ...o, radius: 0.5, extra }) ?? this.nav.plan(d.pos, to, { ...o, radius: 0.42 })
         if (p && p.length > 1 && dist2(d.pos, p[p.length - 1]) > 0.35) d.cursor = new PathCursor(p)
         d.sit = false
       }
@@ -696,17 +713,60 @@ export class World {
     if (!d.cursor && !g.moving) this.dogIdle += dt; else this.dogIdle = 0
     d.sit = !busy && this.dogIdle > 1.6 && this.dogIdle % 16 < 12
     d.lookAt = this.ball.speed > 0.4 || this.ball.dragged ? this.ball.pos : this.dogIdle > 0.6 ? (this.dogIdle % 9 < 5 ? this.guide.headTop : this.rig.camera.position) : null
-    // Never stand inside somebody, and step aside before the guide arrives.
-    for (const o of [{ x: g.pos.x + g.vel.x * 0.3, z: g.pos.z + g.vel.z * 0.3, r: 1.0 }, { ...this.cart.pos, r: 1.1 }]) {
-      const l = dist2(d.pos, o)
-      if (l >= o.r) continue
-      const away = l > 0.02 ? Math.atan2(d.pos.x - o.x, d.pos.z - o.z) : d.yaw, v = (0.6 + 3.4 * (1 - l / o.r)) * dt
-      for (const turn of [0, 0.8, -0.8, 1.5, -1.5]) {
-        const n = { x: d.pos.x + Math.sin(away + turn) * v, z: d.pos.z + Math.cos(away + turn) * v }
-        if (this.nav.free(n, { radius: 0.24, kind: 'legs' })) { d.pos = n; break }
-      }
-    }
+    d.nudge = this.stepAside(d.pos, [...this.outline('guide'), ...this.outline('cart'), ...this.outline('duck')], 0.62, 2.4, [1, -1].map(k => ({ x: d.pos.x + Math.sin(d.yaw) * 0.4 * k, z: d.pos.z + Math.cos(d.yaw) * 0.4 * k })))
+    // Asked to move against its own route: forget the route, or the two would cancel out.
+    if (d.cursor && Math.hypot(d.nudge.x, d.nudge.z) > 0.9 && d.nudge.x * Math.sin(d.yaw) + d.nudge.z * Math.cos(d.yaw) < 0) { d.follow(null); this.dogTimer = 0.6 }
     d.update(dt, busy ? (this.chase?.state === 'push' ? 1.5 : 3) : clamp(gap * 0.9, 1.0, 3))
+  }
+
+  /** Circles that cover a robot on the floor, a little ahead of where it is going. */
+  private outline(who: 'guide' | 'dog' | 'duck' | 'cart', lead = 0.25): Circle[] {
+    if (who === 'cart') { const c = this.cart; return [{ x: c.pos.x + Math.sin(c.yaw) * c.speed * lead, z: c.pos.z + Math.cos(c.yaw) * c.speed * lead, r: 0.52 }] }
+    const o = this[who], x = o.pos.x + o.vel.x * lead, z = o.pos.z + o.vel.z * lead, s = Math.sin(o.yaw), c = Math.cos(o.yaw)
+    if (who === 'dog') return [1, -1].map(k => ({ x: x + s * 0.36 * k, z: z + c * 0.36 * k, r: 0.36 }))
+    return who === 'guide' ? [{ x, z, r: 0.42 }, ...(this.carried ? [{ x: x + s * 0.6, z: z + c * 0.6, r: 0.42 }] : [])] : [{ x, z, r: 0.3 }]
+  }
+  /** Velocity that takes a robot of radius `r` out of the others' way, along free floor. */
+  private stepAside(p: P2, others: Circle[], r: number, max: number, body: P2[] = []): P2 {
+    let x = 0, z = 0
+    // Long bodies: keep both ends off the furniture while turning.
+    for (const b of body) for (const o of this.solids) {
+      const g = heightAt(b.x, b.z), e = 0.02
+      if (o.noNav || o.y0 > g + 0.6 || o.y1 < g + 0.05) continue
+      const d = solidDistance(o, b.x, b.z)
+      if (d > 0.32) continue
+      const nx = (solidDistance(o, b.x + e, b.z) - d) / e, nz = (solidDistance(o, b.x, b.z + e) - d) / e, k = Math.min(1, (0.32 - d) * 4)
+      x += nx * k; z += nz * k
+    }
+    if (this.lane.length) {
+      // Out of a shot sideways, to whichever side is nearer.
+      const a = this.lane[0], b = this.lane[this.lane.length - 1], n = dist2(a, b), ux = (b.x - a.x) / n, uz = (b.z - a.z) / n
+      const along = (p.x - a.x) * ux + (p.z - a.z) * uz, off = (p.x - a.x) * uz - (p.z - a.z) * ux, deep = r + 0.45 - Math.abs(off)
+      if (deep > 0 && along > -0.6 && along < n + 0.6) { const k = Math.min(1, deep * 4) * (off < 0 ? -1 : 1) * 1.5; x += uz * k; z -= ux * k }
+    }
+    for (const o of others) {
+      const l = dist2(p, o), deep = o.r + r - l
+      if (deep <= 0) continue
+      const k = Math.min(1, deep * 3.5) / (l || 1)
+      x += (p.x - o.x || 0.01) * k; z += (p.z - o.z) * k
+    }
+    const l = Math.hypot(x, z)
+    if (l < 1e-3) return { x: 0, z: 0 }
+    const v = Math.min(1, l) * max, away = Math.atan2(x, z)
+    /** How far the ends of the body would be from furniture after a step. */
+    const room = (dx: number, dz: number) => Math.min(...body.map(b => Math.min(...this.solids.filter(o => !o.noNav && o.y1 > heightAt(b.x, b.z) + 0.05 && o.y0 < heightAt(b.x, b.z) + 0.6).map(o => solidDistance(o, b.x + dx, b.z + dz)))))
+    const here = body.length ? room(0, 0) : 0
+    for (const radius of [Math.min(r, 0.45), 0.24]) for (const turn of [0, 0.7, -0.7, 1.4, -1.4, 2.1, -2.1]) {
+      const q = { x: Math.sin(away + turn), z: Math.cos(away + turn) }
+      if (body.length) { const next = room(q.x * 0.1, q.z * 0.1); if (next < 0.2 && next < here) continue }
+      if (this.nav.free({ x: p.x + q.x * 0.3, z: p.z + q.z * 0.3 }, { radius, kind: 'legs' })) return { x: q.x * v, z: q.z * v }
+    }
+    // Boxed in: any way out that is still floor.
+    for (const turn of [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2.2, -2.2, 3]) {
+      const q = { x: Math.sin(away + turn), z: Math.cos(away + turn) }
+      if (this.nav.free({ x: p.x + q.x * 0.3, z: p.z + q.z * 0.3 }, { radius: 0.12, kind: 'legs' })) return { x: q.x * v, z: q.z * v }
+    }
+    return { x: 0, z: 0 }
   }
 
   /** The duck potters about inside the lane, stops to look around, and watches whoever is close. */
@@ -725,6 +785,7 @@ export class World {
         d.follow(this.nav.plan(d.pos, to, { ...this.legOptions(), radius: 0.3, extra: this.crates.map(c => ({ x: c.pos.x, z: c.pos.z, r: CRATE_R })) }))
       }
     } else d.look = null
+    d.nudge = this.stepAside(d.pos, [...this.outline('guide'), ...this.outline('cart'), ...this.outline('dog')], 0.34, 0.4)
     d.update(dt)
   }
 
@@ -733,7 +794,9 @@ export class World {
     const others: Circle[] = [...this.crates.filter(o => o !== c && !o.held).map(o => ({ x: o.pos.x, z: o.pos.z, r: 0.34 })), { ...this.guide.pos, r: 0.25 }, { ...this.dog.pos, r: 0.3 }, { ...this.duck.pos, r: 0.2 }, { ...this.cart.pos, r: 1.0 }]
     const home = dist2(p, c.home) < 0.6
     const q = home ? c.home : this.nav.nearestFree(p, { radius: 0.34, kind: 'legs', extra: others }) ?? c.home
+    const was = c.pos.clone()
     c.pos.set(q.x, Math.max(from, heightAt(q.x, q.z) + CRATE / 2), q.z)
+    c.slip.copy(was).sub(c.pos).setY(0)
     c.vy = 0
     c.since = this.time
     this.emit({ type: 'crates', away: this.crates.filter(x => dist2({ x: x.pos.x, z: x.pos.z }, x.home) > 0.7).length })
@@ -745,7 +808,9 @@ export class World {
         const floor = heightAt(c.pos.x, c.pos.z) + CRATE / 2
         if (c.pos.y > floor) { c.vy -= 16 * dt; c.pos.y = Math.max(floor, c.pos.y + c.vy * dt); if (c.pos.y === floor && c.vy < -2.2) { c.vy *= -0.22; c.pos.y += 0.001 } }
       }
-      c.mesh.position.copy(c.pos)
+      // Changing hands is a short glide, never a jump.
+      c.slip.multiplyScalar(Math.exp(-7 * dt))
+      c.mesh.position.copy(c.pos).add(c.slip)
     }
   }
 
