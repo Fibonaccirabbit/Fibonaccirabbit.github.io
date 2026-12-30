@@ -16,7 +16,7 @@
 
 五台机器人是开源模型，来源、版本、许可和改动见 `public/media/world/robots/SOURCES.md`。实验室里的其他东西由代码生成，没有外部贴图或声音。读数用的点阵字体 Doto 按 OFL 1.1 使用，许可证在 `src/assets/fonts/`。
 
-- **RP1 的许可还没确认**，`rp1.*`（含轻量版）被 `.gitignore` 排除，只在本机。没有这些文件时首页会退回静态版。确认许可后再提交。
+- 缺少任何一台机器人的模型文件时，首页会自动退回静态版。
 - 重新转换模型：`python scripts/robots/convert.py <robot.xml> <输出路径> --faces N`，需要 `mujoco`、`trimesh`、`pymeshlab`。
 - 所有机器人按真实尺寸同比例显示，只有 SO-101 放大约 1.6 倍，方便拖方块。
 

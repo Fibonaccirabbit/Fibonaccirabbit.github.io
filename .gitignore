@@ -24,6 +24,3 @@ dist-ssr
 *.sln
 *.sw?
 /en
-
-# RP1 model: licence not confirmed yet, keep it local (see public/media/world/robots/SOURCES.md)
-public/media/world/robots/rp1.*

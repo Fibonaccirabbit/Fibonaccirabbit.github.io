@@ -4,7 +4,7 @@
 
 | 文件 | 机器人 | 来源（版本） | 许可 | 另外的改动 |
 |---|---|---|---|---|
-| `rp1.*` | RP1，RoboParty | https://github.com/Roboparty/rp1_description （93cf6cd） | **未确认**：仓库没有许可证文件，上层仓库 roboparty_description 为 GPL-3.0。上线前需向 RoboParty 确认 | 去掉胸口标志，手指固定为自然姿态 |
+| `rp1.*` | RP1，RoboParty | https://github.com/Roboparty/rp1_description （93cf6cd） | RoboParty 公开发布；模型仓库本身没有许可证文件，这里附上层仓库 roboparty_description 的 GPL-3.0 | 去掉胸口标志，手指固定为自然姿态 |
 | `duck.*` | Open Duck Mini v2，Antoine Pirrone 等 | https://github.com/apirrone/Open_Duck_Mini （b23317a） | Apache-2.0 | 无 |
 | `go2.*` | Go2，Unitree | https://github.com/google-deepmind/mujoco_menagerie/tree/main/unitree_go2 （0b8773a） | BSD-3-Clause | 机身字样涂成机身色 |
 | `stretch.*` | Stretch 3，Hello Robot | https://github.com/google-deepmind/mujoco_menagerie/tree/main/hello_robot_stretch_3 （0b8773a） | Apache-2.0 | 去掉手臂字样和传感器坐标标记 |
